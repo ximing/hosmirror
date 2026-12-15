@@ -1,0 +1,8 @@
+/build*/
+/tools/
+/vendor/
+*.h264
+*.so
+.DS_Store
+CMakeUserPresets.json
+*.user
