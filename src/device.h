@@ -1,6 +1,11 @@
 #pragma once
+#include "record.h"
 #include "video.h"
+#include <QHash>
 #include <QTcpSocket>
+#include <functional>
+
+namespace hos { class PasteboardClient; }
 
 namespace hos {
 struct Options {
@@ -11,11 +16,24 @@ class Device : public QObject {
 public:
     Options opt;
     std::function<void(QString)> status;
+    std::function<void(QString)> note;
+    std::function<void(bool)> recording;
     Frame frame;
+    std::function<void(bool)> clipCapable;
+    std::function<void(quint64, bool, QString)> clipFetched;
+    std::function<void(quint64, bool)> clipStored;
+    Device();
     void start();
     void touch(QString action, QPoint point);
     void stop();
     void input(QString text);
+    void inputClipboard(QString text);
+    void command(QString action);
+    void startRecording(QString directory);
+    void stopRecording();
+    void pullClipboard(quint64 token);
+    void pushClipboard(QString text, quint64 token);
+    void stopClipboard();
 private:
     QString run(QStringList args);
     quint16 forward(QString target);
@@ -35,8 +53,17 @@ private:
     int retries = 0;
     QString driver;
     QByteArray responses;
+    QHash<quint32, QString> waiting;
+    Recorder recorder;
+    QByteArray cachedSps, cachedPps;
+    bool alive = false;
+    PasteboardClient *paste = nullptr;
     void readControl();
     void prepare();
     void recover(QString reason);
+    void tell(QString message);
+    void watch(quint32 id, QString label);
+    void observe(QByteArrayView bytes);
+    void finishRecording(bool userStop);
 };
 }

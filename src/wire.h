@@ -1,6 +1,7 @@
 #pragma once
 #include <QByteArray>
 #include <QPoint>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <functional>
 
@@ -16,5 +17,6 @@ public:
 };
 QByteArray rpc(quint32 id, QString method, QJsonObject params);
 QByteArray driverCall(quint32 id, QString driver = {}, QString text = {});
+QByteArray driverApi(quint32 id, QString driver, QString api, QJsonArray args);
 QByteArray gesture(quint32 id, const QString &action, QPoint pos);
 }

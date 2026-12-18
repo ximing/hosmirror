@@ -112,16 +112,18 @@ bool Decoder::finish(const Frame &frame) {
 }
 
 Stream::Stream(Transport kind, quint16 port, Frame frame,
-               std::function<void(QString)> failed, QObject *parent) : QObject(parent) {
+               std::function<void(QString)> failed,
+               std::function<void(QByteArrayView)> media, QObject *parent) : QObject(parent) {
     auto fail = [this, failed](QString why) {
         if (ended) return;
         ended = true;
         failed(why);
     };
-    auto ingest = [this, kind, frame, fail](const QByteArray &bytes) {
+    auto ingest = [this, kind, frame, fail, media](const QByteArray &bytes) {
         if (ended) return;
         bool ok = true;
         if (!packets.feed(kind, bytes, [&](QByteArrayView data) {
+            if (media) media(data);
             if (ok) ok = decoder.push(data, [&](QImage img) {
                 received = true;
                 frame(std::move(img));

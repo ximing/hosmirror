@@ -75,6 +75,11 @@ QByteArray gesture(quint32 id, const QString &action, QPoint pos) {
     return rpc(id, "Gestures", params);
 }
 
+QByteArray driverApi(quint32 id, QString driver, QString api, QJsonArray args) {
+    return rpc(id, "callHypiumApi", {
+        {"api", api}, {"this", driver}, {"args", args}, {"message_type", "hypium"}});
+}
+
 QByteArray driverCall(quint32 id, QString driver, QString text) {
     QJsonArray args;
     if (!driver.isEmpty()) args = QJsonArray{QJsonObject{{"x", 0}, {"y", 0}}, text};

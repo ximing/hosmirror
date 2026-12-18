@@ -19,7 +19,8 @@ public:
 class Stream : public QObject {
 public:
     Stream(Transport kind, quint16 port, Frame frame,
-           std::function<void(QString)> failed, QObject *parent = nullptr);
+           std::function<void(QString)> failed,
+           std::function<void(QByteArrayView)> media = {}, QObject *parent = nullptr);
 private:
     Packets packets;
     Decoder decoder;

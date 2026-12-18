@@ -1,4 +1,6 @@
 #include "device.h"
+#include "clip.h"
+#include "keys.h"
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QtEndian>
@@ -12,6 +14,16 @@
 #include <QTimer>
 
 namespace hos {
+Device::Device() {
+    paste = new PasteboardClient(this);
+    paste->onFetch = [this](quint64 token, bool ok, QString text) {
+        if (clipFetched) clipFetched(token, ok, ok ? std::move(text) : QString());
+    };
+    paste->onStore = [this](quint64 token, bool ok) {
+        if (clipStored) clipStored(token, ok);
+    };
+}
+
 QString Device::run(QStringList args) {
     QProcess hdc;
     hdc.setProcessChannelMode(QProcess::MergedChannels);
@@ -88,12 +100,107 @@ void Device::prepare() {
     catch (const QString &error) { qWarning().noquote() << error; }
 }
 
+void Device::tell(QString message) { if (note) note(std::move(message)); }
+
+void Device::watch(quint32 id, QString label) {
+    waiting.insert(id, label);
+    QTimer::singleShot(2000, this, [this, id, label, token = generation] {
+        if (token != generation || !waiting.remove(id)) return;
+        tell(label + "未收到设备响应，不能确认是否生效");
+    });
+}
+
+void Device::observe(QByteArrayView bytes) {
+    QByteArray sps, pps;
+    parameterSets(bytes, &sps, &pps);
+    if (!sps.isEmpty()) cachedSps = std::move(sps);
+    if (!pps.isEmpty()) cachedPps = std::move(pps);
+    if (!recorder.active()) return;
+    auto before = recorder.error();
+    recorder.push(bytes);
+    if (before.isEmpty() && !recorder.error().isEmpty()) finishRecording(true);
+}
+
+void Device::finishRecording(bool userStop) {
+    if (!recorder.active()) return;
+    auto path = recorder.path();
+    QString err;
+    bool ok = recorder.finish(&err);
+    if (recording) recording(false);
+    if (!ok) tell((userStop ? "录像未能保存：" : "连接已结束，录像未能完成：") + err);
+    else if (!err.isEmpty()) tell((userStop ? QString() : "连接已结束，") + err);
+    else tell((userStop ? "录像已保存：" : "连接已结束，录像已保存：") + path);
+}
+
+void Device::startRecording(QString directory) {
+    if (!alive) { tell("尚未连接，无法录像"); return; }
+    if (recorder.active()) { tell("已在录像"); return; }
+    QString err;
+    if (!recorder.start(directory, &err)) { tell(err); return; }
+    if (!cachedSps.isEmpty()) recorder.prime(cachedSps, cachedPps);
+    if (recording) recording(true);
+    tell("正在录像，将从下一张关键帧写入：" + recorder.path());
+}
+
+void Device::stopRecording() {
+    if (!recorder.active()) { tell("当前没有录像"); return; }
+    finishRecording(true);
+}
+
+void Device::command(QString action) {
+    QString label, err;
+    auto bytes = controlCall(0, driver, action, &label, &err);
+    if (bytes.isEmpty()) { tell(err); return; }
+    if (!active || !socket || socket->state() != QAbstractSocket::ConnectedState || driver.isEmpty()) {
+        tell("控制通道未连接，" + label + " 未发送");
+        return;
+    }
+    auto id = ++nextId;
+    socket->write(controlCall(id, driver, action, &label, &err));
+    watch(id, label);
+    tell("正在发送" + label);
+}
+
+void Device::pullClipboard(quint64 token) {
+    if (targetArgs.isEmpty() || !paste) {
+        if (clipFetched) clipFetched(token, false, {});
+        return;
+    }
+    paste->fetch(token);
+}
+
+void Device::pushClipboard(QString text, quint64 token) {
+    if (text.size() > clipSyncMax) return;
+    if (targetArgs.isEmpty() || !paste) {
+        if (clipStored) clipStored(token, false);
+        return;
+    }
+    paste->store(text, token);
+}
+
+void Device::stopClipboard() {
+    if (paste) paste->stop();
+}
+
+void Device::inputClipboard(QString text) {
+    auto ready = active && socket && socket->state() == QAbstractSocket::ConnectedState && !driver.isEmpty();
+    auto decision = decideClipSend(ready, text.size());
+    if (decision != ClipSend::Ok) { tell(clipSendNote(decision)); return; }
+    auto id = ++nextId;
+    socket->write(driverCall(id, driver, text));
+    watch(id, "文本输入");
+    tell(clipSendNote(ClipSend::Ok));
+}
+
 void Device::start() {
     ++generation;
     original = opt;
     status("正在连接");
     try { prepare(); }
     catch (const QString &error) { stop(); recover(error); return; }
+    if (paste) paste->setProgram(targetArgs.isEmpty() ? QString() : opt.hdc, targetArgs);
+    alive = true;
+    if (clipCapable) clipCapable(!targetArgs.isEmpty());
     if (opt.control) {
         socket = new QTcpSocket(this);
         socket->setProxy(QNetworkProxy::NoProxy);
@@ -139,7 +246,7 @@ void Device::begin(Transport mode) {
                 if (hadFrame) retries = 1;
                 recover(why + " · 请检查设备投屏服务");
             });
-        }, this);
+        }, [this](QByteArrayView data) { observe(data); }, this);
 }
 
 void Device::recover(QString reason) {
@@ -172,6 +279,7 @@ void Device::cleanup() {
     holding = active = false;
     delete stream;
     stream = nullptr;
+    finishRecording(false);
 }
 
 void Device::input(QString text) {
@@ -189,16 +297,26 @@ void Device::readControl() {
         if (!responses.startsWith(head) || size > 1024 * 1024) { socket->abort(); return; }
         if (responses.size() < offset + size + tail.size()) return;
         if (responses.mid(offset + size, tail.size()) != tail) { socket->abort(); return; }
-        auto obj = QJsonDocument::fromJson(responses.mid(offset, size)).object();
+        auto doc = QJsonDocument::fromJson(responses.mid(offset, size));
+        auto obj = doc.object();
         if (id == handshake) driver = obj.value("result").toString();
         if (obj.contains("exception")) qWarning("UiTest RPC error");
+        if (auto label = waiting.take(id); !label.isEmpty()) {
+            if (!doc.isObject()) tell(label + "的响应无法解析，不能确认是否生效");
+            else if (obj.contains("exception")) tell("设备拒绝了" + label);
+            else if (label == "文本输入") tell(clipAcceptedNote());
+            else tell("设备已接受" + label);
+        }
         responses.remove(0, offset + size + tail.size());
     }
 }
 
 void Device::stop() {
     ++generation;
+    alive = false;
+    if (paste) paste->stop();
     responses.clear();
+    waiting.clear();
     driver.clear();
     cleanup();
     if (socket) {
@@ -211,6 +329,8 @@ void Device::stop() {
     }
     rules.clear();
     targetArgs.clear();
+    if (paste) paste->setProgram({}, {});
+    if (clipCapable) clipCapable(false);
     opt = original;
 }
 }
