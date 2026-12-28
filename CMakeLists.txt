@@ -29,7 +29,7 @@ if(APPLE)
   target_sources(hosmirror PRIVATE src/macvideo.mm)
   target_link_libraries(engine PRIVATE "-framework CoreVideo")
   target_link_libraries(hosmirror PRIVATE "-framework AppKit" "-framework AVFoundation"
-    "-framework CoreMedia" "-framework CoreImage" "-framework QuartzCore" "-framework CoreGraphics")
+    "-framework CoreMedia" "-framework CoreImage" "-framework Metal" "-framework QuartzCore" "-framework CoreGraphics")
   set(icon "${CMAKE_CURRENT_BINARY_DIR}/HosMirror.icns")
   add_custom_command(OUTPUT "${icon}"
     COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/icon-macos.sh"

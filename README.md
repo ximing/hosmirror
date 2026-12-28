@@ -1,63 +1,92 @@
-# HosMirror
+<p align="center">
+  <img width="128" height="128" src="assets/HosMirror.png" alt="HosMirror 彩色折带图标">
+</p>
+<h1 align="center">HosMirror</h1>
+<p align="center">用 USB 把鸿蒙手机投到 Mac，在电脑上点击、滑动、输入和录屏。</p>
+<p align="center">
+  <a href="https://github.com/ximing/hosmirror/releases/latest"><strong>下载 macOS 安装包</strong></a> ·
+  <a href="#第一次连接">第一次连接</a> ·
+  <a href="#常见问题">常见问题</a> ·
+  <a href="#从源码构建">从源码构建</a>
+</p>
+<p align="center">
+  <a href="https://github.com/ximing/hosmirror/actions/workflows/build.yml"><img src="https://github.com/ximing/hosmirror/actions/workflows/build.yml/badge.svg?branch=main" alt="构建状态"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-263444" alt="macOS 13 或以上">
+  <img src="https://img.shields.io/badge/HarmonyOS-7%2B-245bd9" alt="HarmonyOS 7 或以上">
+</p>
 
-Windows 与 macOS 上的 HarmonyOS 7+ 手机投屏与反控原型。目标是 USB 授权后直接操作手机。当前是开发版，尚未完成真机验收和应用打包。
+HosMirror 是独立开发的桌面应用，首发支持 **macOS 13 及以上**，同一份 DMG 包含 Apple 芯片和 Intel 两种架构。应用使用本地 USB 调试连接，无需登录。首次使用要准备华为的 **hdc** 和 **投屏组件**，两者均不随安装包分发。
 
-## 构建
+## 安装
 
-使用 C++20、CMake 3.22+、Qt 6.8.3（Quick、WebSockets）和 FFmpeg（avcodec、avutil、swscale）。无需 Java。Qt 与 FFmpeg 的架构须与目标机器一致。
+1. 在 [Releases](https://github.com/ximing/hosmirror/releases/latest) 下载文件名以 `macos-universal.dmg` 结尾的安装包。还可以下载同名的 `.sha256` 文件，在下载目录运行 `shasum -a 256 -c HosMirror-*.dmg.sha256` 核对完整性。
+2. 打开 DMG，把 **HosMirror** 拖到 **Applications（应用程序）**，推出磁盘映像。
+3. 打开「应用程序」中的 HosMirror。当前版本使用 ad hoc 签名，尚未经过 Apple Developer ID 签名和公证。如果 macOS 拦截了启动，请先确认下载来源、校验结果与本机管理策略，再参阅 [Apple 关于打开应用的说明](https://support.apple.com/zh-cn/102445)。
 
-macOS 示例（Qt 在线安装器和 Homebrew）
+## 第一次连接
+
+1. **准备 hdc。** 从[华为开发者下载页](https://developer.huawei.com/consumer/cn/download/)安装 DevEco Studio 或 Command Line Tools。HosMirror 会查找常见 SDK 目录和 `PATH`。找不到时，点击「选择 hdc」，定位到 SDK 下的 `sdk/default/openharmony/toolchains/hdc`。也可以在「设备」菜单里更换路径。
+2. **连接手机。** 在自己的 HarmonyOS 7 或更新版本手机上开启开发者选项和 USB 调试，使用支持数据传输的 USB 线连接 Mac。解锁并在手机上允许这台电脑调试。初次使用建议只连接一台手机，关闭其他正在使用 UiTest 的工具。
+3. **准备投屏组件。** 阅读[华为 Hypium 使用说明](https://developer.huawei.com/consumer/cn/doc/doccenter-testing/hypium-python-guidelines/)，确认可以使用相应组件后点「下载并连接」。也可以自行下载[华为云镜像上的原版 xdevice-devicetest 26.0.0.500](https://mirrors.huaweicloud.com/repository/pypi/xdevice-devicetest/26.0.0.500/xdevice_devicetest-26.0.0.500-py3-none-any.whl)，选择「从本地导入 .whl」。应用校验安装包和两个组件的 SHA-256，只提取所需文件，无需安装 Python、Java 或手机端 APK。
+4. **开始操作。** 出现「已连接」就能用鼠标点击、按住拖动。若显示「仅投屏」，请看下方排查步骤。以后打开应用会使用本机保存的工具路径和已校验组件。
+
+## 画面和操作
+
+| 目的 | 操作 |
+| --- | --- |
+| 看清小字 | 默认按屏幕实际像素匹配手机画面。按 **⌘1** 恢复原始大小，超出桌面时自动适配 |
+| 手机导航 | 点击工具栏「返回」「主页」，或用 **⌘⌥←**、**⌘⌥H** |
+| 输入文字 | 点击手机输入框，直接打字，或在「剪贴板」中点「输入到焦点」 |
+| 截图 | 点「截图」或按 **⌘S**，保存原始视频尺寸的 PNG |
+| 录像 | 点「录像」开始，再按「停止」。从下一张关键帧起写入无声 MP4 |
+| 修改保存位置 | 「保存 → 选择保存文件夹」，默认在 `~/Movies/HosMirror` |
+| 修改快捷键 | 点「按键」再选「修改」。支持返回、主页、最近任务、电源、音量、回车和退格，Esc 取消 |
+| 重连 | 点「重连」或按 **⌘R** |
+
+画面用 H.264 传输，优先使用 VideoToolbox 解码。原始尺寸直接显示硬件解码帧。缩小窗口时，在可用的 GPU 上用 Lanczos 缩放并轻微锐化亮度，保留文字笔画。窗口显示只保留最新待显示帧，录像独立保存收到的视频流。实际帧率受手机、系统版本、画面变化和 USB 链路影响。
+
+## 数据和设备边界
+
+- 视频和控制通过本机 HDC 转发。应用没有账号、遥测或云端投屏服务。只有主动下载组件时才向华为云镜像请求文件，离线可手动导入。不要把调试端口暴露到公网。
+- 应用在本机用户数据目录保存校验后的投屏组件。首次连接会把缺失的 `agent.so` 和 `libscreen_casting.z.so` 发到手机的 `/data/local/tmp/`。遇到同名但内容不同的文件、其他正在运行的 UiTest 会话时会停止。正常退出会尝试移除本次创建的转发和服务，两个文件保留以便复用。
+- 截图与录像只在手动触发时写入本机。快捷键和保存目录保存在应用配置目录的 `hosmirror.ini`。停止投屏后可按需关闭手机 USB 调试。
+- 双向剪贴板同步默认关闭，仅本次 HDC 会话有效。启用后用 `hdc shell testhelper` 同步后续纯文本变化，单次最多 30,000 字符。处理密码等敏感内容前请关闭同步。「输入到焦点」只发送一次文本，限 4,096 字符，不改写手机剪贴板。
+
+## 常见问题
+
+| 现象 | 处理方式 |
+| --- | --- |
+| 找不到手机 | 检查数据线、解锁和授权。在终端运行 `hdc list targets` 确认连接 |
+| 多台设备 | 暂时断开其他设备，或用 `/Applications/HosMirror.app/Contents/MacOS/HosMirror --serial <设备号>` |
+| 组件校验失败 | 重新获取上述固定版本的原始 wheel。修改过、重打包或其他版本的文件会被拒绝 |
+| 已有 UiTest 会话或同名组件 | 先退出其他投屏或自动化工具，检查原工具的清理方式。请勿直接删除来源不明的文件 |
+| 仅投屏、黑屏或首帧超时 | 解锁并让手机停留在普通系统页面，确认没有其他测试工具，再按 ⌘R。部分系统版本或受保护内容可能不支持投屏 |
+| 小字偏糊 | 按 ⌘1，收起按键或剪贴板面板。屏幕物理像素不足时可换用更大显示器，或用原始尺寸截图查看细节 |
+
+已在 Apple 芯片 Mac 与 HarmonyOS 7.0 真机上验证 USB 投屏和基础反控。Intel 切片经过构建检查，尚未在 Intel 设备上完成真机验证。不同机型、折叠屏切换、长时间连接及后续系统版本仍需更多测试。
+
+## 从源码构建
+
+需要 Xcode 命令行工具、CMake 3.22+、Ninja 和 Qt 6.8.3 通用版，包含 Qt Quick、Widgets、WebSockets 和 Shader Tools。
 
 ```sh
-brew install cmake ffmpeg
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$HOME/Qt/6.8.3/macos;$(brew --prefix ffmpeg)"
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-./build/hosmirror
+git clone https://github.com/ximing/hosmirror.git
+cd hosmirror
+export QT_ROOT_DIR="$HOME/Qt/6.8.3/macos"
+bash scripts/package-macos.sh
 ```
 
-Windows x64 示例（VS 2022、Qt MSVC 2022、vcpkg，PowerShell）
+脚本校验 FFmpeg 8.1.4 源码、构建两种架构的动态库，运行引擎和窗口测试，部署 Qt，检查依赖和架构，签名并挂载 DMG 再做一次离屏启动测试。产物在 `dist/` 中。测试无需连接手机。第三方组件说明及对应源码见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-```powershell
-$qt = 'C:\Qt\6.8.3\msvc2022_64'
-$env:Path = "$qt\bin;$env:Path"
-cmake -S . -B build -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
-cmake --build build --config Release --parallel
-ctest --test-dir build -C Release --output-on-failure
-.\build\Release\hosmirror.exe
-```
+[GitHub Actions](.github/workflows/build.yml) 在推送到 `main`、提交拉取请求和手动运行时提供 `HosMirror-macOS-universal` 构建产物。推送与 CMake 版本一致的 `vX.Y.Z` 标签会在通过校验后创建 GitHub Release，附上 DMG、SHA-256 和 FFmpeg 对应源码。Windows 保留源码兼容性检查，当前只分发 macOS 安装包。
 
-## 连接方式
+<details>
+<summary>开发与排障选项</summary>
 
-- **默认连接**。打开 USB 调试并在手机上信任本机。将 hdc 放进 PATH 或传入 `--hdc <路径>`。程序寻找已运行的兼容投屏服务，通过 HDC 创建临时转发。多设备时用 `--serial <设备号>`。默认不上传文件。
-- **显式部署**。仅在自有测试设备上使用可信且获准使用的匹配组件。运行 `hosmirror --server <视频扩展.so> --agent <输入代理.so>`。会写入手机的 `/data/local/tmp/libscreen_casting.z.so` 与 `/data/local/tmp/agent.so` 并启动 uitest。遇到其他会话或不同文件时停止。退出时尝试清理本应用创建的端口转发，设备端文件和服务保留。已有服务时请直接使用默认连接。关闭其他投屏工具，避免争用 uitest。
-- **已有本地端口**。例如 `hosmirror --ws 15100 --grpc 15101 --control 15102`。只连 127.0.0.1，无需 HDC。视频端口至少给一个，省略控制端口即可只看画面。不要把未认证的调试服务暴露到外网。
+- 使用 `--hdc <文件>` 或 `HOSMIRROR_HDC` 指定 hdc。已在界面选择的有效路径优先于环境变量。设置 `HOSMIRROR_CONFIG` 可指定单独的配置文件。
+- `--import-components <wheel>` 校验并导入官方组件后退出。`--attach` 尝试附加到兼容的现有服务。旧版 `--server <视频扩展> --agent <输入代理>` 仅供已有兼容组件的开发者使用。
+- `--ws <端口>` 或 `--grpc <端口>` 连接本机的现有视频转发，`--control <端口>` 可指定兼容的带帧头控制协议。该模式无 HDC 剪贴板同步。
+- `HOSMIRROR_DIAGNOSTICS=1` 输出连接状态、帧数和分辨率。排查图形问题时可用 `HOSMIRROR_CPU_RENDER=1` 或 `HOSMIRROR_SOFTWARE=1` 分别测试软件显示和解码。公开日志前请移除设备号、本机路径及其他个人信息。
+- 设备协议参考 [hscrcpy](https://gitcode.com/pengxiaochuan/hscrcpy)、[hdckit UiDriver](https://github.com/liriliri/hdckit/blob/master/src/hdc/UiDriver.ts) 和 [HOScrcpy](https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy)。
 
-目前仓库不携带 HDC、华为 JAR 或设备端 SO，普通裸机仅开启 USB 调试还不能直接投屏。分发前需核实各二进制的来源、版本和再分发许可。
-
-## 画面、按键与剪贴板
-
-窗口底部有保存目录和五个按钮：截图、录像、剪贴板、按键、重连。保存目录填写本机路径，写入文件时会创建缺失的目录。快捷键和保存目录记在配置里；剪贴板开关不记。未设置 `HOSMIRROR_CONFIG` 时，配置文件是应用配置目录下的 `hosmirror.ini`。
-
-- **截图**把当前镜像帧存成 PNG。还没有画面时给出说明，不写空文件。
-- **录像**把正在投屏的 H.264 封成可分段播放的 MP4，不重新编码，也不额外依赖 libavformat。从下一张关键帧开始写。再按一次按钮停止。连接中途断开时会收尾已经写下的片段；一段画面都没有则删掉文件并说明失败。磁盘写失败只停止录像，镜像继续。时间按本机收到数据的间隔估算，协议里没有画面时间戳。
-- **按键**覆盖返回、主页、最近任务、电源、音量加、音量减、回车和退格。画面或按键层有焦点时，快捷键才会发出。正在编辑保存目录时不触发。点「修改」后按下新组合，Esc 取消；和其他动作冲突时拒绝修改，并指出对方的名称。可以恢复默认。默认组合用 Ctrl；在 macOS 上这是 Control，不是 Command。返回走 `Driver.pressBack`，其余走 `Driver.triggerKey`。最近任务的键值是 2210，手机拒绝时界面写明拒绝。两秒内没有响应只说明无法确认，不写成已经生效。
-- **剪贴板**分两条路，Windows 与 macOS 相同。控制协议没有剪贴板读写，`Driver.inputText` 也只是焦点输入。HarmonyOS 7.0 及以上的系统自带 `hdc shell testhelper get-pastedata`、`set-pastedata` 和 `clear-pastedata`，在本应用已经建立的 USB 调试会话上读写手机纯文本，不需要另装应用，也不需要剪贴板权限。只有这时底部「剪贴板」面板才显示双向开关。开关默认关闭，不写入配置，断开 hdc 会话后关闭。开启时先把两边现有内容当作起点，不互相覆盖，之后的变更才传递；本机刚写入的内容不会再送回去。本机单次最多 30000 字。官方设备上限是 128 MB，Windows 创建进程时命令行大约只有 32767 个字符。没有 hdc 会话时（包括 WebSocket 或 gRPC 回环）不显示这个开关。无论哪种连接，都可以点「输入到焦点」：先让手机输入框获得焦点，再把本机纯文本交给 `Driver.inputText`。这不会写入手机剪贴板。空文本、超过 4096 字或控制通道未连接时不会发送。状态栏和日志不写剪贴板正文。
-- **仅投屏**表示有画面、没有控制通道。此时截图和录像可用，按键和「输入到焦点」不会发送。若 USB 的 hdc 会话还在，剪贴板同步仍可用。
-
-两端共用同一套快捷键文本、同一套封装和同一个软解回退。录像不使用硬件编码器。折叠、旋转和多点触控仍不支持，采集按 1:1 画面设计。
-
-真机验收本次没有执行。建议在 Windows 和 Mac 上分别确认：USB 首次连接后剪贴板面板出现开关，且默认关闭；回环或未连接时不出现开关，说明和「输入到焦点」仍在；打开同步后，两边原有文本都还在，随后电脑复制的纯文本能出现在手机剪贴板，手机复制的纯文本能出现在电脑剪贴板；空文本会清空另一侧；含空格、引号和中文的文本在手机上没有多出一层引号；超过 30000 字不会发送；拔线或断开后开关消失且同步停止，配置里没有剪贴板开关。镜像有焦点、手机输入框没有焦点时试返回、主页和音量。手机输入框有焦点后使用「输入到焦点」，并确认这只是焦点输入，手机剪贴板没有因此被写入。截图 PNG 能打开；正常停止和拔线各留下可播放的 mp4；保存目录、快捷键冲突和恢复默认在下次启动仍在；日志里没有剪贴板正文。记录机型、构建号、传输方式和解码器。不承诺帧率或延迟。
-
-后续真机前提：手机为 HarmonyOS 7.0.0 及以上，USB 调试就是本应用正在使用的那条 hdc，不另装 HAP，也不授予 `ohos.permission.READ_PASTEBOARD`。依据是华为公开的 [Testhelper 指南](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/testhelper-guidelines)：HarmonyOS 7.0.0 及以上自带该工具；`hdc shell testhelper get-pastedata` 的示例输出是 `Pasteboard text: hello world`；`set-pastedata <text>` 成功时输出 `Pasteboard text set successfully.`，文本上限 128 MB；`clear-pastedata` 成功时输出 `Pasteboard text cleared successfully.`。不支持或服务不可用时，输出以 `Error:` 开头。UiTest 的 `Driver.inputText`（含 API 20 的 paste 模式）和 `uitest uiInput keyEvent 2072 2038` 都只作用于焦点控件，不读写系统剪贴板。`@ohos.pasteboard` 与跨设备剪贴板需要设备端应用和受限权限，跨设备剪贴板还要求对端也是鸿蒙，不能当作这台 Windows 或 macOS 主机的通道。空剪贴板时 `get-pastedata` 的原文，以及单引号参数是否被手机原样保存，都还没有在真机上核对。
-
-## 实现与边界
-
-- 一个设备会话。WebSocket 优先，首帧超时或握手失败后尝试 gRPC（Qt HTTP/2 直连，未压缩的 onStart 响应）。按实际画面判定连接成功。曾出画后失联会尝试恢复，可手动重连。
-- 两种协议共享同一个 FFmpeg H.264 解码器实现。优先尝试 VideoToolbox 或 D3D11VA，设置 `HOSMIRROR_SOFTWARE=1` 可强制软解。当前硬解后回读到内存，QML 只展示最新帧。尚未实现 GPU 纹理直通。录像只复用这条已解码前的码流。
-- 鼠标左键映射到视频像素坐标，按下、拖动、释放走 UiTest RPC。点击输入框后可发送可打印字符和输入法提交文本。要求设备接受 Driver.create 和 Driver.inputText。按键请求沿同一条 `callHypiumApi` 通道发送。
-- 测试用本地 WebSocket 和 HTTP/2 服务验证拆包、异常长度、首帧、协议切换、真实 H.264 解码、触摸与中文文本消息，并用同一段合成画面验证截图、分片 MP4 往返解码和快捷键冲突。剪贴板测试使用本地假 hdc 脚本核对 `testhelper` 参数、官方成功/失败原文和防回环；没有 hdc 会话时界面不显示同步开关。窗口测试使用离屏渲染，不连接手机，也不读取系统剪贴板来打开同步。
-- 真机验收应覆盖 Windows 和 Mac 的 USB 首连、转屏、静止画面首帧、拔插重连、长时间运行、输入延迟，以及上一节的截图、录像、快捷键和剪贴板往返。记录机型、构建号、实际使用的传输协议及解码器。未验证前不承诺特定帧率或延迟。
-
-协议参考 [hscrcpy](https://gitcode.com/pengxiaochuan/hscrcpy)、[hdckit UiDriver](https://github.com/liriliri/hdckit/blob/master/src/hdc/UiDriver.ts) 及 [HOScrcpy](https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy)。这些设备端协议可能随系统版本变化。
+</details>

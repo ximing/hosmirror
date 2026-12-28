@@ -4,7 +4,7 @@
 
 class VideoSurface {
     struct Impl;
-    std::unique_ptr<Impl> p;
+    std::shared_ptr<Impl> p;
 public:
     VideoSurface();
     ~VideoSurface();

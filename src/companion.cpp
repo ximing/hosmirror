@@ -16,7 +16,7 @@ constexpr auto videoHash = "98bbc964fef1c4d17b446ec717102b855d09224b23fc1872bf70
 constexpr auto agentHash = "5dfbaca7e274a85bece8f225148ceb759b94d7319b956b9a7ea40d37944e4a9b";
 constexpr auto agentCommand = "uitest start-daemon singleness";
 constexpr auto videoCommand = "uitest start-daemon singleness --extension-name libscreen_casting.z.so "
-    "-m 0 -screenId 0 -scale 1 -frameRate 60 -bitRate 12582912 -p 5000 -iFrameInterval 1 -repeatInterval 16";
+    "-m 0 -screenId 0 -scale 1 -frameRate 60 -bitRate 33554432 -p 5000 -iFrameInterval 1 -repeatInterval 16";
 
 bool matches(const QString &path, const char *expected) {
     QFile file(path);

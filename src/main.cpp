@@ -1,4 +1,5 @@
 #include "clip.h"
+#include "windowfit.h"
 #include "setup.h"
 #include <QApplication>
 #include <QMenuBar>
@@ -50,6 +51,9 @@ public:
         setFlag(ItemAcceptsInputMethod);
 #ifdef Q_OS_MACOS
         connect(this, &QQuickItem::visibleChanged, this, &Display::layoutVideo);
+        connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *win) {
+            if (win) connect(win, &QWindow::screenChanged, this, &Display::layoutVideo, Qt::UniqueConnection);
+        });
 #endif
     }
     QImage copied() const {
@@ -564,11 +568,24 @@ int main(int argc, char **argv) {
         bridge.togglePanel("keys");
         if (bridge.panel() != "keys") return 1;
     }
-    if (!cli.isSet("smoke") && view.screen()) {
-        auto available = view.screen()->availableGeometry();
-        const auto h = qBound(535, int(available.height() * 0.91), 1280);
-        view.resize(qMax(372, int((h-80)*0.465)), h);
-    }
+    QSize lastVideo;
+    auto actualSize = [&] {
+        if (!view.screen() || view.visibility() == QWindow::FullScreen || view.visibility() == QWindow::Maximized) return;
+        const auto available = view.screen()->availableGeometry();
+        auto borders = view.frameMargins();
+        const int title = qMax(32, borders.top() + borders.bottom());
+        const auto video = lastVideo.isEmpty() ? QSize(1320, 2848) : lastVideo;
+        const auto size = hos::mirrorSize(video, view.devicePixelRatio(), available.size(),
+            root->property("toolbarHeight").toInt(), title);
+        if (size == view.size()) return;
+        const auto center = view.isVisible() ? view.frameGeometry().center() : available.center();
+        const auto maxX = qMax(available.left(), available.right() - size.width());
+        const auto maxY = qMax(available.top(), available.bottom() - size.height() - title);
+        view.resize(size);
+        view.setFramePosition({qBound(available.left(), center.x()-size.width()/2, maxX),
+                               qBound(available.top(), center.y()-(size.height()+title)/2, maxY)});
+    };
+    if (!cli.isSet("smoke")) actualSize();
     view.show();
     if (cli.isSet("smoke")) {
         QTimer::singleShot(50, &app, [&] {
@@ -607,6 +624,8 @@ int main(int argc, char **argv) {
     connection->addSeparator();
     connection->addAction("返回", &bridge, [&] { bridge.action("back"); });
     connection->addAction("主页", &bridge, [&] { bridge.action("home"); });
+    auto display = menu.addMenu("显示");
+    display->addAction("原始像素大小（最大适合屏幕）", QKeySequence("Ctrl+1"), &view, actualSize);
     auto files = menu.addMenu("保存");
     files->addAction("截图", QKeySequence("Ctrl+S"), &bridge, &Bridge::shoot);
     files->addAction("开始或停止录像", &bridge, &Bridge::toggleRecord);
@@ -634,6 +653,11 @@ int main(int argc, char **argv) {
             next.swap(latest);
             pixels = std::move(native);
             queued = false;
+        }
+        const auto size = pixels.buffer ? pixels.size : next.size();
+        if (!size.isEmpty() && lastVideo != size) {
+            lastVideo = size;
+            actualSize();
         }
 #ifdef Q_OS_MACOS
         ++frames;

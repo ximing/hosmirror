@@ -1,4 +1,5 @@
 #include "clip.h"
+#include "windowfit.h"
 #include "device.h"
 #include "keys.h"
 #include <QColor>
@@ -96,6 +97,10 @@ static void replyRpc(QByteArray *buf, QTcpSocket *peer) {
 }
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    CHECK(mirrorSize({1320, 2848}, 2, {3008, 1626}, 78, 32) == QSize(660, 1502));
+    auto small = mirrorSize({1320, 2848}, 2, {1440, 850}, 78, 32);
+    CHECK(small.height() <= 850-32-24 && small.width() >= 356);
+    CHECK(mirrorSize({2848, 1320}, 2, {3008, 1626}, 78, 32) == QSize(1424, 738));
     // Four 64x64 blue frames generated with libx264, SEI removed.
     const auto sample = QByteArray::fromHex("000000016742c00ada109b011000000300100000030148f1226a0000000168ce0fc80000016588843a118a00023171c00043ca38000805c9c9c9d75d75d75d75d75d75e000000001419a2011a08c00000001419a4012a08c00000001419a6012a08c");
     for (auto mode : {Transport::WebSocket, Transport::Grpc}) {

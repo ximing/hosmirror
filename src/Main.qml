@@ -9,6 +9,7 @@ Rectangle {
     readonly property bool live: bridge.link === "已连接" || bridge.link === "仅投屏"
     readonly property bool configured: setup.available && setup.ready
     readonly property bool connecting: bridge.link === "正在连接" || bridge.link.startsWith("等待 ") || bridge.link.endsWith("正在重试")
+    readonly property int toolbarHeight: 78
     readonly property int chrome: bar.height + (panel.visible ? panel.height : 0)
 
     component Label: Text {
@@ -227,7 +228,7 @@ Rectangle {
         id: bar
         anchors.bottom: parent.bottom
         width: parent.width
-        height: root.live || panel.visible ? 78 : 0
+        height: root.live || panel.visible ? root.toolbarHeight : 0
         color: "#192131"
         visible: height > 0
         Row {
