@@ -111,6 +111,44 @@ int main(int argc, char **argv) {
         CHECK(output == sample + sample + sample);
         CHECK(!parser.feed(mode, QByteArray::fromHex("ffffffffffff"), sink));
     }
+    {
+        LineControl control;
+        QJsonObject reply;
+        CHECK(!control.enqueue("not a framed message"));
+        CHECK(!control.feed("{}\n", reply));
+        CHECK(control.enqueue(gesture(1, "touchDown", {2, 3})));
+        CHECK(control.take().contains("\"request_id\":\"1\""));
+        CHECK(control.enqueue(gesture(2, "touchMove", {2, 10}), true));
+        CHECK(control.enqueue(gesture(3, "touchMove", {2, 11}), true));
+        CHECK(control.enqueue(gesture(4, "touchUp", {2, 11})));
+        CHECK(control.take().isEmpty());
+        CHECK(control.feed("{\"res", reply));
+        CHECK(control.current() == 1 && control.take().isEmpty());
+        CHECK(control.feed("ult\":true}\n", reply));
+        CHECK(reply["result"].toBool() && !control.current());
+        CHECK(control.take().contains("\"request_id\":\"3\""));
+        CHECK(control.feed("{}\n", reply));
+        CHECK(control.take().contains("touchUp") && control.current() == 4);
+        CHECK(!control.feed("{}\n{}\n", reply));
+        LineControl bounded;
+        for (quint32 i = 1; i <= 128; ++i) CHECK(bounded.enqueue(driverCall(i)));
+        CHECK(!bounded.enqueue(driverCall(129)));
+        CHECK(!bounded.take().isEmpty());
+        CHECK(!bounded.feed(QByteArray(1024*1024+1, 'x'), reply));
+    }
+    // The first still frame must display without waiting for another packet.
+    {
+        Decoder still;
+        int count = 0;
+        const auto idr = sample.indexOf(QByteArray::fromHex("00000165"));
+        const auto next = sample.indexOf(QByteArray::fromHex("0000000141"));
+        CHECK(idr > 0 && next > idr);
+        auto consume = [&](QImage img) { CHECK(img.size() == QSize(64,64)); ++count; };
+        CHECK(still.pushAccessUnit(QByteArrayView(sample).first(idr), consume));
+        CHECK(!count);
+        CHECK(still.pushAccessUnit(QByteArrayView(sample).sliced(idr, next-idr), consume));
+        CHECK(count == 1);
+    }
     Packets malicious;
     CHECK(!malicious.feed(Transport::Grpc, QByteArray::fromHex("00000000021aff"), [](auto) {}));
     Decoder decoder;
@@ -418,6 +456,8 @@ int main(int argc, char **argv) {
     CHECK(clipSendNote(ClipSend::TooLong).contains("4096"));
     CHECK(clipSendNote(ClipSend::NotReady).contains("未输入"));
 
+    // The fake hdc programs below require a POSIX shell.
+#ifdef Q_OS_UNIX
     QTemporaryDir fakeRoot;
     CHECK(fakeRoot.isValid());
     const auto argFile = fakeRoot.filePath("argv.bin");
@@ -543,6 +583,7 @@ int main(int argc, char **argv) {
     }
     qInstallMessageHandler(previous);
     for (const auto &line : clipLogs) CHECK(!line.contains(secret));
+#endif
     Device idle;
     QString idleNote;
     idle.note = [&](QString msg) { idleNote = msg; };

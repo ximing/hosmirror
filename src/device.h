@@ -1,5 +1,6 @@
 #pragma once
 #include "record.h"
+#include "wire.h"
 #include "video.h"
 #include <QHash>
 #include <QTcpSocket>
@@ -11,6 +12,8 @@ namespace hos {
 struct Options {
     QString hdc, serial, server, agent;
     quint16 ws = 0, grpc = 0, control = 0;
+    bool managed = false;
+    bool lineControl = false;
 };
 class Device : public QObject {
 public:
@@ -19,6 +22,7 @@ public:
     std::function<void(QString)> note;
     std::function<void(bool)> recording;
     Frame frame;
+    SurfaceSink surface;
     std::function<void(bool)> clipCapable;
     std::function<void(quint64, bool, QString)> clipFetched;
     std::function<void(quint64, bool)> clipStored;
@@ -59,6 +63,16 @@ private:
     bool alive = false;
     PasteboardClient *paste = nullptr;
     void readControl();
+    void handleReply(quint32 id, const QJsonObject &obj);
+    void sendControl(const QByteArray &packet, bool move = false);
+    void sendNext();
+    LineControl lines;
+    QString ownerSerial;
+    QHash<QString,QString> owned;
+    QHash<QString,QString> services();
+    void startService(const QString &command, const QString &endpoint);
+    void stopServices();
+    void prepareManaged();
     void prepare();
     void recover(QString reason);
     void tell(QString message);

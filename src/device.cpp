@@ -35,7 +35,7 @@ QString Device::run(QStringList args) {
     }
     auto msg = QString::fromUtf8(hdc.readAll()).trimmed();
     if (hdc.exitStatus() != QProcess::NormalExit || hdc.exitCode() ||
-        msg.contains("[Fail]", Qt::CaseInsensitive) || msg.contains("[Error]", Qt::CaseInsensitive))
+        msg.contains("Connect server failed") || msg.contains("[Fail]", Qt::CaseInsensitive) || msg.contains("[Error]", Qt::CaseInsensitive))
         throw QString("HDC %1 失败 %2").arg(args.first(), msg.left(150));
     return msg;
 }
@@ -46,7 +46,8 @@ quint16 Device::forward(QString target) {
     const auto port = probe.serverPort();
     probe.close();
     QString local = QString("tcp:%1").arg(port);
-    run({"fport", local, target});
+    if (!run({"fport", local, target}).contains("result:OK", Qt::CaseInsensitive))
+        throw QString("创建 USB 端口转发失败");
     rules.push_back({"fport", "rm", local, target});
     return port;
 }
@@ -66,6 +67,12 @@ void Device::prepare() {
     auto match = QRegularExpression(R"((?:^|\D)(\d+)\.\d+\.\d+\.)").match(version);
     if (!match.hasMatch() || match.captured(1).toInt() < 7)
         throw QString("无法确认设备为 HarmonyOS 7+  %1").arg(version.left(50));
+
+    if (opt.managed) {
+        opt.lineControl = true;
+        prepareManaged();
+        return;
+    }
 
     // Only deploy explicitly supplied files. Never displace another test session.
     if (!opt.server.isEmpty()) {
@@ -156,7 +163,7 @@ void Device::command(QString action) {
         return;
     }
     auto id = ++nextId;
-    socket->write(controlCall(id, driver, action, &label, &err));
+    sendControl(controlCall(id, driver, action, &label, &err));
     watch(id, label);
     tell("正在发送" + label);
 }
@@ -187,7 +194,7 @@ void Device::inputClipboard(QString text) {
     auto decision = decideClipSend(ready, text.size());
     if (decision != ClipSend::Ok) { tell(clipSendNote(decision)); return; }
     auto id = ++nextId;
-    socket->write(driverCall(id, driver, text));
+    sendControl(driverCall(id, driver, text));
     watch(id, "文本输入");
     tell(clipSendNote(ClipSend::Ok));
 }
@@ -205,9 +212,9 @@ void Device::start() {
         socket = new QTcpSocket(this);
         socket->setProxy(QNetworkProxy::NoProxy);
         connect(socket, &QTcpSocket::connected, this, [this] {
+            socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
             handshake = ++nextId;
-            socket->write(driverCall(handshake));
-            if (active) status("已连接");
+            sendControl(driverCall(handshake));
         });
         connect(socket, &QTcpSocket::disconnected, this, [this] {
             driver.clear();
@@ -221,14 +228,16 @@ void Device::start() {
 
 void Device::begin(Transport mode) {
     status(mode == Transport::WebSocket ? "等待 WebSocket 首帧" : "等待 gRPC 首帧");
-    auto sink = [this](QImage img) {
+    auto first = [this] {
         if (!active) {
             active = true;
             retries = 0;
-            status(socket && socket->state() == QAbstractSocket::ConnectedState ? "已连接" : "仅投屏");
+            status(!driver.isEmpty() ? "已连接" : "仅投屏");
         }
-        frame(std::move(img));
     };
+    auto sink = [this, first](QImage img) { first(); frame(std::move(img)); };
+    SurfaceSink native;
+    if (surface) native = [this, first](SurfaceFrame img) { first(); surface(std::move(img)); };
     stream = new Stream(mode, mode == Transport::WebSocket ? opt.ws : opt.grpc, sink,
         [this, mode](QString why) {
             QTimer::singleShot(0, this, [this, mode, why, session = generation] {
@@ -243,10 +252,10 @@ void Device::begin(Transport mode) {
                     } catch (const QString &error) { qWarning().noquote() << error; }
                 }
                 stop();
-                if (hadFrame) retries = 1;
+                if (hadFrame || (opt.managed && retries == 0)) retries = 1;
                 recover(why + " · 请检查设备投屏服务");
             });
-        }, [this](QByteArrayView data) { observe(data); }, this);
+        }, [this](QByteArrayView data) { observe(data); }, this, std::move(native), opt.managed);
 }
 
 void Device::recover(QString reason) {
@@ -271,7 +280,7 @@ void Device::touch(QString action, QPoint point) {
     if (action == "touchMove" && socket->bytesToWrite() > 4096) return;
     if (action == "touchUp") holding = false;
     last = point;
-    socket->write(gesture(++nextId, action, point));
+    sendControl(gesture(++nextId, action, point), action == "touchMove");
 }
 
 void Device::cleanup() {
@@ -280,14 +289,53 @@ void Device::cleanup() {
     delete stream;
     stream = nullptr;
     finishRecording(false);
+    cachedSps.clear();
+    cachedPps.clear();
 }
 
 void Device::input(QString text) {
     if (active && socket && !driver.isEmpty() && !text.isEmpty() && text.size() <= 4096)
-        socket->write(driverCall(++nextId, driver, text));
+        sendControl(driverCall(++nextId, driver, text));
+}
+
+void Device::sendControl(const QByteArray &packet, bool move) {
+    if (!opt.lineControl) { socket->write(packet); return; }
+    if (!lines.enqueue(packet, move)) { socket->abort(); return; }
+    sendNext();
+}
+
+void Device::sendNext() {
+    auto packet = lines.take();
+    if (packet.isEmpty()) return;
+    socket->write(packet);
+    QTimer::singleShot(4000, socket, [this, id = lines.current()] {
+        if (lines.current() == id) socket->abort();
+    });
+}
+
+void Device::handleReply(quint32 id, const QJsonObject &obj) {
+    if (id == handshake) {
+        driver = obj.value("result").toString();
+        if (active && !driver.isEmpty()) status("已连接");
+    }
+    if (auto label = waiting.take(id); !label.isEmpty()) {
+        if (obj.contains("exception")) tell("设备拒绝了" + label);
+        else if (!obj.contains("result")) tell(label + "的响应无法解析，不能确认是否生效");
+        else if (label == "文本输入") tell(clipAcceptedNote());
+        else tell("设备已接受" + label);
+    }
 }
 
 void Device::readControl() {
+    if (opt.lineControl) {
+        auto id = lines.current();
+        QJsonObject reply;
+        if (!lines.feed(socket->readAll(), reply)) { socket->abort(); return; }
+        if (lines.current()) return;
+        handleReply(id, reply);
+        sendNext();
+        return;
+    }
     const QByteArray head("_uitestkit_rpc_message_head_"), tail("_uitestkit_rpc_message_tail_");
     responses += socket->readAll();
     const auto offset = head.size() + 8;
@@ -298,23 +346,17 @@ void Device::readControl() {
         if (responses.size() < offset + size + tail.size()) return;
         if (responses.mid(offset + size, tail.size()) != tail) { socket->abort(); return; }
         auto doc = QJsonDocument::fromJson(responses.mid(offset, size));
-        auto obj = doc.object();
-        if (id == handshake) driver = obj.value("result").toString();
-        if (obj.contains("exception")) qWarning("UiTest RPC error");
-        if (auto label = waiting.take(id); !label.isEmpty()) {
-            if (!doc.isObject()) tell(label + "的响应无法解析，不能确认是否生效");
-            else if (obj.contains("exception")) tell("设备拒绝了" + label);
-            else if (label == "文本输入") tell(clipAcceptedNote());
-            else tell("设备已接受" + label);
-        }
+        handleReply(id, doc.object());
         responses.remove(0, offset + size + tail.size());
     }
 }
 
 void Device::stop() {
+    if (!generation) return;
     ++generation;
     alive = false;
     if (paste) paste->stop();
+    lines = {};
     responses.clear();
     waiting.clear();
     driver.clear();
@@ -328,6 +370,7 @@ void Device::stop() {
         try { run(rule); } catch (const QString &err) { qWarning().noquote() << err; }
     }
     rules.clear();
+    try { stopServices(); } catch (const QString &err) { qWarning().noquote() << err; }
     targetArgs.clear();
     if (paste) paste->setProgram({}, {});
     if (clipCapable) clipCapable(false);

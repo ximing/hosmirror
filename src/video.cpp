@@ -1,9 +1,13 @@
 #include "video.h"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <cstring>
 #include <QNetworkProxy>
 #include <QTimer>
 #include <QWebSocket>
+#ifdef Q_OS_MACOS
+#include <CoreVideo/CoreVideo.h>
+#endif
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
@@ -18,6 +22,8 @@ struct Decoder::State {
     AVPacket *packet = av_packet_alloc();
     AVFrame *image = av_frame_alloc();
     SwsContext *sws = nullptr;
+    SurfaceSink surface;
+    QByteArray headers;
     AVFrame *download = av_frame_alloc();
     // Prefer the platform decoder when FFmpeg and the GPU expose it.
     static AVPixelFormat select(AVCodecContext *ctx, const AVPixelFormat *choices) {
@@ -48,6 +54,7 @@ struct Decoder::State {
     State() {
         if (!codec || !ctx || !parser || !packet || !image || !download) return;
         enableHardware();
+        ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
         ctx->thread_count = 2;
         ctx->thread_type = FF_THREAD_SLICE;
         ctx->max_pixels = 4096 * 4096;
@@ -67,6 +74,16 @@ struct Decoder::State {
             int ret = avcodec_receive_frame(ctx, image);
             if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) return true;
             if (ret < 0) return false;
+#ifdef Q_OS_MACOS
+            if (surface && image->format == AV_PIX_FMT_VIDEOTOOLBOX && image->data[3]) {
+                auto buffer = reinterpret_cast<CVPixelBufferRef>(image->data[3]);
+                std::shared_ptr<void> retained(CVPixelBufferRetain(buffer), [](void *p) {
+                    CVPixelBufferRelease(static_cast<CVPixelBufferRef>(p));
+                });
+                surface({std::move(retained), {image->width, image->height}});
+                continue;
+            }
+#endif
             auto source = image;
             if (image->hw_frames_ctx) {
                 av_frame_unref(download);
@@ -89,6 +106,7 @@ struct Decoder::State {
 
 Decoder::Decoder() : s(std::make_unique<State>()) {}
 Decoder::~Decoder() = default;
+void Decoder::setSurface(SurfaceSink sink) { s->surface = std::move(sink); }
 
 bool Decoder::push(QByteArrayView bytes, const Frame &frame) {
     if (!s->ok || bytes.size() > maxPacket) return false;
@@ -107,27 +125,67 @@ bool Decoder::push(QByteArrayView bytes, const Frame &frame) {
     return true;
 }
 
+// The managed extension delivers one complete access unit per video message,
+// with SPS/PPS sometimes sent separately. Waiting for the next start code
+// adds a frame of latency and can stall forever on an unchanged screen.
+bool Decoder::pushAccessUnit(QByteArrayView bytes, const Frame &frame) {
+    if (!s->ok || bytes.size() + s->headers.size() > maxPacket) return false;
+    bool picture = false;
+    qsizetype offset = 0;
+    while ((offset = bytes.indexOf(QByteArrayView("\0\0\1", 3), offset)) >= 0) {
+        offset += 3;
+        if (offset == bytes.size()) break;
+        const auto type = bytes.at(offset) & 31;
+        if (type == 1 || type == 5) { picture = true; break; }
+    }
+    if (!picture) {
+        s->headers.append(bytes.data(), bytes.size());
+        return true;
+    }
+    const int length = int(s->headers.size() + bytes.size());
+    av_packet_unref(s->packet);
+    if (av_new_packet(s->packet, length) < 0) return false;
+    auto out = s->packet->data;
+    if (!s->headers.isEmpty()) {
+        memcpy(out, s->headers.constData(), s->headers.size());
+        out += s->headers.size();
+        s->headers.clear();
+    }
+    memcpy(out, bytes.data(), bytes.size());
+    const auto ok = s->decode(s->packet, frame);
+    av_packet_unref(s->packet);
+    return ok;
+}
+
 bool Decoder::finish(const Frame &frame) {
     return push({}, frame) && s->decode(nullptr, frame);
 }
 
 Stream::Stream(Transport kind, quint16 port, Frame frame,
                std::function<void(QString)> failed,
-               std::function<void(QByteArrayView)> media, QObject *parent) : QObject(parent) {
+               std::function<void(QByteArrayView)> media, QObject *parent, SurfaceSink surface, bool completeFrames) : QObject(parent) {
+    if (surface) decoder.setSurface([this, surface](SurfaceFrame image) {
+        received = true;
+        surface(std::move(image));
+    });
     auto fail = [this, failed](QString why) {
         if (ended) return;
         ended = true;
         failed(why);
     };
-    auto ingest = [this, kind, frame, fail, media](const QByteArray &bytes) {
+    auto ingest = [this, kind, frame, fail, media, completeFrames](const QByteArray &bytes) {
         if (ended) return;
         bool ok = true;
         if (!packets.feed(kind, bytes, [&](QByteArrayView data) {
             if (media) media(data);
-            if (ok) ok = decoder.push(data, [&](QImage img) {
+            if (!received && qEnvironmentVariableIsSet("HOSMIRROR_DIAGNOSTICS"))
+                qInfo() << "Initial H264 payload bytes" << data.size();
+            if (!ok) return;
+            auto deliver = [&](QImage img) {
                 received = true;
                 frame(std::move(img));
-            });
+            };
+            ok = completeFrames ? decoder.pushAccessUnit(data, deliver) : decoder.push(data, deliver);
         }) || !ok) fail("视频数据无效");
     };
     QTimer::singleShot(6000, this, [this, fail] {

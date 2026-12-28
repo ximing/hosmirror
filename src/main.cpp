@@ -1,4 +1,9 @@
 #include "clip.h"
+#include "setup.h"
+#include <QApplication>
+#include <QMenuBar>
+#include <QSettings>
+#include <QElapsedTimer>
 #include "device.h"
 #include "keys.h"
 #include "record.h"
@@ -19,24 +24,69 @@
 #include <QThread>
 #include <QTimer>
 #include <mutex>
+#include <QScreen>
+#ifdef Q_OS_MACOS
+#include "macvideo.h"
+#endif
 
 class Display : public QQuickPaintedItem {
     Q_OBJECT
     QImage image;
+    QSize sourceSize;
+#ifdef Q_OS_MACOS
+    std::unique_ptr<VideoSurface> native;
+    hos::SurfaceFrame buffer;
+    void layoutVideo() {
+        if (native) native->place(window(), mapRectToScene(rect), isVisible() && bool(buffer.buffer));
+    }
+#endif
     QRectF rect;
     bool held = false;
     QPoint point;
 public:
     std::function<bool(int, int, bool)> onKey;
-    Display() { setAcceptedMouseButtons(Qt::LeftButton); setFlag(ItemAcceptsInputMethod); }
-    QImage copied() const { return image; }
+    Display() {
+        setAcceptedMouseButtons(Qt::LeftButton);
+        setFlag(ItemAcceptsInputMethod);
+#ifdef Q_OS_MACOS
+        connect(this, &QQuickItem::visibleChanged, this, &Display::layoutVideo);
+#endif
+    }
+    QImage copied() const {
+#ifdef Q_OS_MACOS
+        if (native && buffer.buffer) return native->snapshot(buffer);
+#endif
+        return image;
+    }
+#ifdef Q_OS_MACOS
+    void present(hos::SurfaceFrame next) {
+        if (!native) native = std::make_unique<VideoSurface>();
+        if (sourceSize != next.size || !buffer.buffer) {
+            release();
+            sourceSize = next.size;
+            image = {};
+            buffer = std::move(next);
+            fit();
+            update();
+        } else buffer = std::move(next);
+        if (!native->showFrame(buffer)) {
+            auto fallback = native->snapshot(buffer);
+            if (!fallback.isNull()) present(std::move(fallback));
+        }
+    }
+#endif
     void present(QImage next) {
-        if (next.size() != image.size()) release();
+        if (next.size() != sourceSize) release();
+#ifdef Q_OS_MACOS
+        buffer = {};
+#endif
+        sourceSize = next.size();
         image = std::move(next);
         fit();
         update();
     }
     void paint(QPainter *painter) override {
+        painter->setRenderHint(QPainter::SmoothPixmapTransform);
         if (!image.isNull()) painter->drawImage(rect, image);
     }
 signals:
@@ -49,13 +99,16 @@ private:
         fit();
     }
     void fit() {
-        if (image.isNull()) { rect = {}; return; }
-        rect = QRectF(QPointF(), QSizeF(image.size()).scaled(size(), Qt::KeepAspectRatio));
+        if (sourceSize.isEmpty()) { rect = {}; return; }
+        rect = QRectF(QPointF(), QSizeF(sourceSize).scaled(size(), Qt::KeepAspectRatio));
         rect.moveCenter(boundingRect().center());
+#ifdef Q_OS_MACOS
+        layoutVideo();
+#endif
     }
     QPoint map(QPointF p) const {
-        return {qBound(0, int((p.x()-rect.x()) * image.width()/rect.width()), image.width()-1),
-                qBound(0, int((p.y()-rect.y()) * image.height()/rect.height()), image.height()-1)};
+        return {qBound(0, int((p.x()-rect.x()) * sourceSize.width()/rect.width()), sourceSize.width()-1),
+                qBound(0, int((p.y()-rect.y()) * sourceSize.height()/rect.height()), sourceSize.height()-1)};
     }
     void mousePressEvent(QMouseEvent *e) override {
         if (!rect.contains(e->position())) return;
@@ -120,6 +173,8 @@ public:
         });
         QString warning;
         settings = hos::Settings::load(configPath, &warning);
+        if (settings.saveDir.isEmpty())
+            settings.saveDir = QDir(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)).filePath("HosMirror");
         if (!warning.isEmpty()) note_ = warning;
     }
     void attach(hos::Device *next, Display *view) { device = next; screen = view; }
@@ -134,7 +189,8 @@ public:
     QStringList shortcutLines() const {
         QStringList lines;
         for (const auto &item : settings.keys.list()) {
-            auto shown = item.sequence.isEmpty() ? QString("未设置") : item.sequence;
+            auto shown = item.sequence.isEmpty() ? QString("未设置")
+                : QKeySequence(item.sequence, QKeySequence::PortableText).toString(QKeySequence::NativeText);
             lines << item.id + "\t" + item.label + "\t" + shown + "\t" + (capture == item.id ? "1" : "0");
         }
         return lines;
@@ -166,10 +222,18 @@ public:
         QString err;
         if (!settings.save(configPath, &err) && !configPath.isEmpty()) setNote(err);
     }
+    Q_INVOKABLE void chooseDir() {
+        auto folder = QFileDialog::getExistingDirectory(nullptr, "选择截图和录像文件夹", settings.saveDir);
+        if (!folder.isEmpty()) setSaveDir(folder);
+    }
+    Q_INVOKABLE void action(QString id) {
+        if (device) QMetaObject::invokeMethod(device, [d=device,id] { d->command(id); });
+    }
     Q_INVOKABLE void shoot() {
-        if (!screen || screen->copied().isNull()) { setNote("尚无画面，无法截图"); return; }
+        const auto capture = screen ? screen->copied() : QImage();
+        if (capture.isNull()) { setNote("尚无画面，无法截图"); return; }
         QString saved, err;
-        if (!hos::saveFrame(screen->copied(), settings.saveDir, &saved, &err)) { setNote(err); return; }
+        if (!hos::saveFrame(capture, settings.saveDir, &saved, &err)) { setNote(err); return; }
         setNote("截图已保存：" + saved);
     }
     Q_INVOKABLE void toggleRecord() {
@@ -385,18 +449,26 @@ QString configPath(bool smoke) {
 }
 
 int main(int argc, char **argv) {
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
+    QCoreApplication::setOrganizationDomain("ximing.github.io");
+    QCoreApplication::setOrganizationName("HosMirror");
+#ifdef HOSMIRROR_VERSION
+    QCoreApplication::setApplicationVersion(HOSMIRROR_VERSION);
+#endif
     QCoreApplication::setApplicationName("HosMirror");
     QCommandLineParser cli;
     cli.addHelpOption();
+    cli.addVersionOption();
     cli.addOptions({
         {"serial", "HDC target", "serial"},
-        {"hdc", "Path to hdc", "path", QStandardPaths::findExecutable("hdc")},
+        {"hdc", "Path to hdc", "path", hos::findHdc()},
         {"server", "Deploy a supplied video extension", "file"},
         {"agent", "Deploy a supplied control agent", "file"},
         {"ws", "Attach to a loopback WebSocket port", "port"},
         {"grpc", "Attach to a loopback h2c port", "port"},
         {"control", "Forwarded UiTest RPC port", "port"},
+        {"attach", "Use an existing phone service without uploading files"},
+        {"import-components", "Verify and install an official xdevice-devicetest wheel locally", "wheel"},
         {"smoke", "Load the UI without contacting devices, then exit"}
     });
     cli.process(app);
@@ -406,13 +478,29 @@ int main(int argc, char **argv) {
     if (cli.isSet("agent") != cli.isSet("server") || (local && cli.isSet("agent")) ||
         (!local && cli.isSet("control"))) cli.showHelp(2);
 
+    bool managed = false;
+#ifdef Q_OS_MACOS
+    if (cli.isSet("import-components")) {
+        try { hos::importComponents(cli.value("import-components")); }
+        catch (const QString &why) { qWarning().noquote() << why; return 1; }
+        return 0;
+    }
+    managed = !local && !cli.isSet("attach") && !cli.isSet("server") && !cli.isSet("smoke");
+#endif
+    QString hdcPath = cli.value("hdc");
+    if (managed && !cli.isSet("hdc")) {
+        auto saved = QSettings().value("connection/hdc").toString();
+        if (QFileInfo(saved).isExecutable()) hdcPath = saved;
+    }
+    Setup setup(managed, hdcPath);
     qmlRegisterType<Display>("HosMirror", 1, 0, "Display");
     Bridge bridge(configPath(cli.isSet("smoke")));
     QQuickView view;
     view.engine()->rootContext()->setContextProperty("bridge", &bridge);
+    view.engine()->rootContext()->setContextProperty("setup", &setup);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.setTitle("HosMirror");
-    view.setMinimumSize({320, 460});
+    view.setMinimumSize({356, 530});
     view.setSource(QUrl("qrc:/src/Main.qml"));
     if (view.status() != QQuickView::Ready) {
         for (const auto &error : view.errors()) qWarning().noquote() << error.toString();
@@ -461,7 +549,7 @@ int main(int argc, char **argv) {
         if (!bridge.note().contains("主页")) return 1;
         bool kept = false;
         for (const auto &line : bridge.shortcutLines())
-            if (line.startsWith("power\t") && line.contains("\tCtrl+Alt+P\t")) kept = true;
+            if (line.startsWith("power\t") && line.contains("\t" + QKeySequence("Ctrl+Alt+P").toString(QKeySequence::NativeText) + "\t")) kept = true;
         if (!kept) { qWarning("conflict rebind changed the power shortcut"); return 1; }
         bridge.beginCapture("home");
         if (!bridge.takeKey(int(Qt::Key_Escape), 0, false) || !bridge.note().contains("已取消")) return 1;
@@ -475,6 +563,11 @@ int main(int argc, char **argv) {
             return 1;
         bridge.togglePanel("keys");
         if (bridge.panel() != "keys") return 1;
+    }
+    if (!cli.isSet("smoke") && view.screen()) {
+        auto available = view.screen()->availableGeometry();
+        const auto h = qBound(535, int(available.height() * 0.91), 1280);
+        view.resize(qMax(372, int((h-80)*0.465)), h);
     }
     view.show();
     if (cli.isSet("smoke")) {
@@ -497,23 +590,79 @@ int main(int argc, char **argv) {
     QThread thread;
     auto device = new hos::Device;
     bridge.attach(device, screen);
-    device->opt = {cli.value("hdc"), cli.value("serial"), cli.value("server"), cli.value("agent"),
+    device->opt = {setup.tool(), cli.value("serial"), cli.value("server"), cli.value("agent"),
                    cli.value("ws").toUShort(), cli.value("grpc").toUShort(), cli.value("control").toUShort()};
-    // Bound the render queue to one image even while the window is occluded.
+    device->opt.managed = managed;
+#ifdef Q_OS_MACOS
+    QMenuBar menu;
+    auto connection = menu.addMenu("设备");
+    auto retry = connection->addAction("重新连接", QKeySequence("Ctrl+R"), screen, &Display::retry);
+    auto updateRetry = [&] { retry->setEnabled(setup.ready() && setup.available() && !setup.busy()); };
+    QObject::connect(&setup, &Setup::changed, &menu, updateRetry);
+    updateRetry();
+    if (managed) {
+        connection->addAction("选择 hdc…", &setup, &Setup::chooseHdc);
+        connection->addAction("导入投屏组件…", &setup, &Setup::chooseWheel);
+    }
+    connection->addSeparator();
+    connection->addAction("返回", &bridge, [&] { bridge.action("back"); });
+    connection->addAction("主页", &bridge, [&] { bridge.action("home"); });
+    auto files = menu.addMenu("保存");
+    files->addAction("截图", QKeySequence("Ctrl+S"), &bridge, &Bridge::shoot);
+    files->addAction("开始或停止录像", &bridge, &Bridge::toggleRecord);
+    files->addAction("选择保存文件夹…", &bridge, &Bridge::chooseDir);
+    auto help = menu.addMenu("帮助");
+    help->addAction("HosMirror 使用说明", &app, [] {
+        QDesktopServices::openUrl(QUrl("https://github.com/ximing/hosmirror#readme"));
+    });
+#endif
+    // One pending GUI notification. A slow or hidden window never builds up a frame queue.
     std::mutex lock;
     QImage latest;
-    device->frame = [&](QImage frame) {
-        std::lock_guard guard(lock);
-        latest = std::move(frame);
-    };
-    QTimer render;
-    QObject::connect(&render, &QTimer::timeout, screen, [&] {
+    hos::SurfaceFrame native;
+    bool queued = false;
+    const bool diagnostic = qEnvironmentVariableIsSet("HOSMIRROR_DIAGNOSTICS");
+    QElapsedTimer tick;
+    tick.start();
+    int frames = 0;
+    bool firstFrame = true;
+    auto present = [&] {
         QImage next;
-        { std::lock_guard guard(lock); next.swap(latest); }
+        hos::SurfaceFrame pixels;
+        {
+            std::lock_guard guard(lock);
+            next.swap(latest);
+            pixels = std::move(native);
+            queued = false;
+        }
+#ifdef Q_OS_MACOS
+        ++frames;
+        if (diagnostic && (firstFrame || tick.elapsed() >= 5000)) {
+            qInfo() << (pixels.buffer ? "VideoToolbox / AVFoundation" : "CPU")
+                    << (pixels.buffer ? pixels.size : next.size())
+                    << frames << "GUI frames in ms" << tick.restart();
+            frames = 0;
+            firstFrame = false;
+        }
+        if (pixels.buffer) { screen->present(std::move(pixels)); return; }
+#endif
         if (!next.isNull()) screen->present(std::move(next));
-    });
-    render.start(8);
-    device->status = [&bridge](QString msg) {
+    };
+    auto publish = [&](QImage cpu, hos::SurfaceFrame hw) {
+        std::lock_guard guard(lock);
+        latest = std::move(cpu);
+        native = std::move(hw);
+        if (queued) return;
+        queued = true;
+        QMetaObject::invokeMethod(screen, present, Qt::QueuedConnection);
+    };
+    device->frame = [&](QImage img) { publish(std::move(img), {}); };
+#ifdef Q_OS_MACOS
+    if (!qEnvironmentVariableIsSet("HOSMIRROR_CPU_RENDER"))
+        device->surface = [&](hos::SurfaceFrame img) { publish({}, std::move(img)); };
+#endif
+    device->status = [&bridge, diagnostic](QString msg) {
+        if (diagnostic) qInfo().noquote() << msg;
         QMetaObject::invokeMethod(&bridge, [&bridge, msg] { bridge.setLink(msg); }, Qt::QueuedConnection);
     };
     device->note = [&bridge](QString msg) {
@@ -542,7 +691,14 @@ int main(int argc, char **argv) {
         device->opt.agent.clear();
         device->start();
     });
-    QObject::connect(&thread, &QThread::started, device, &hos::Device::start);
+    QObject::connect(&setup, &Setup::configured, device, [device](const QString &hdc) {
+        device->stop();
+        device->opt.hdc = hdc;
+        device->start();
+    });
+    if (setup.ready() && setup.available())
+        QObject::connect(&thread, &QThread::started, device, &hos::Device::start);
+    else bridge.setLink("准备连接");
     QObject::connect(&thread, &QThread::finished, device, &QObject::deleteLater);
     thread.start();
     int code = app.exec();
