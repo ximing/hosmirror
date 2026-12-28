@@ -1,4 +1,5 @@
 #include "clip.h"
+#include "companion.h"
 #include "windowfit.h"
 #include "device.h"
 #include "keys.h"
@@ -101,6 +102,17 @@ int main(int argc, char **argv) {
     auto small = mirrorSize({1320, 2848}, 2, {1440, 850}, 78, 32);
     CHECK(small.height() <= 850-32-24 && small.width() >= 356);
     CHECK(mirrorSize({2848, 1320}, 2, {3008, 1626}, 78, 32) == QSize(1424, 738));
+    CHECK(videoTiming().contains("-iFrameInterval 1000 "));
+    {
+        QByteArray sps, pps;
+        auto annex = QByteArray::fromHex("000000016764012300000168ab0000000165010200000301");
+        parameterSets(annex, &sps, &pps);
+        CHECK(sps.toHex() == "67640123" && pps.toHex() == "68ab");
+        annex.fill('z');
+        CHECK(sps.toHex() == "67640123" && pps.toHex() == "68ab");
+        parameterSets(QByteArray::fromHex("00000141010203000001"), &sps, &pps);
+        CHECK(sps.toHex() == "67640123" && pps.toHex() == "68ab");
+    }
     // Four 64x64 blue frames generated with libx264, SEI removed.
     const auto sample = QByteArray::fromHex("000000016742c00ada109b011000000300100000030148f1226a0000000168ce0fc80000016588843a118a00023171c00043ca38000805c9c9c9d75d75d75d75d75d75e000000001419a2011a08c00000001419a4012a08c00000001419a6012a08c");
     for (auto mode : {Transport::WebSocket, Transport::Grpc}) {
@@ -153,6 +165,16 @@ int main(int argc, char **argv) {
         CHECK(!count);
         CHECK(still.pushAccessUnit(QByteArrayView(sample).sliced(idr, next-idr), consume));
         CHECK(count == 1);
+        // Delta frames must decode against the preceding IDR, without waiting
+        // for another sync frame or feeding the parser a synthetic boundary.
+        const auto marker = QByteArray::fromHex("0000000141");
+        for (auto pos = next; pos < sample.size();) {
+            auto end = sample.indexOf(marker, pos + marker.size());
+            if (end < 0) end = sample.size();
+            CHECK(still.pushAccessUnit(QByteArrayView(sample).sliced(pos, end-pos), consume));
+            pos = end;
+        }
+        CHECK(count == 4);
     }
     Packets malicious;
     CHECK(!malicious.feed(Transport::Grpc, QByteArray::fromHex("00000000021aff"), [](auto) {}));
@@ -674,11 +696,17 @@ int main(int argc, char **argv) {
         }
     };
     QWebSocket *recPeer = nullptr;
-    bool recOnce = false;
+    bool recOnce = false, requestedSync = false;
     QObject::connect(&recWs, &QWebSocketServer::newConnection, [&] {
         recPeer = recWs.nextPendingConnection();
-        QObject::connect(recPeer, &QWebSocket::textMessageReceived, &app, [&](QString) {
-            recPeer->sendBinaryMessage(packet(sample));
+        QObject::connect(recPeer, &QWebSocket::textMessageReceived, &app, [&](QString message) {
+            if (message == R"({"type":"requestIDR"})") {
+                requestedSync = true;
+                recPeer->sendBinaryMessage(packet(sample));
+                QTimer::singleShot(40, recPeer, [peer=recPeer] { peer->close(); });
+            } else if (message == R"({"type":"start"})") {
+                recPeer->sendBinaryMessage(packet(sample));
+            }
         });
     });
     recDevice.frame = [&](QImage image) {
@@ -686,15 +714,14 @@ int main(int argc, char **argv) {
         CHECK(image.pixelColor(31, 31).blue() > 235);
         if (recOnce) return;
         recOnce = true;
-        auto sock = recPeer;
-        QTimer::singleShot(0, sock, [sock] { if (sock) sock->close(); });
+        recDevice.startRecording(videos.path());
     };
     recDevice.start();
-    recDevice.startRecording(videos.path());
     deadline.start(3000);
     app.exec();
     deadline.stop();
     recDevice.stop();
+    CHECK(requestedSync);
     if (!savedNote.contains("录像已保存")) qFatal("recording: %s", qPrintable(savedNote));
     CHECK(savedNote.contains("连接已结束"));
     auto videoPath = savedNote.mid(savedNote.indexOf(QString("：")) + 1);

@@ -161,6 +161,10 @@ bool Decoder::finish(const Frame &frame) {
     return push({}, frame) && s->decode(nullptr, frame);
 }
 
+void Stream::requestKeyFrame() {
+    if (refresh && !ended) refresh();
+}
+
 Stream::Stream(Transport kind, quint16 port, Frame frame,
                std::function<void(QString)> failed,
                std::function<void(QByteArrayView)> media, QObject *parent, SurfaceSink surface, bool completeFrames) : QObject(parent) {
@@ -202,9 +206,10 @@ Stream::Stream(Transport kind, quint16 port, Frame frame,
         connect(ws, &QWebSocket::binaryMessageReceived, this, ingest);
         connect(ws, &QWebSocket::errorOccurred, this, [ws, fail] { fail(ws->errorString()); });
         connect(ws, &QWebSocket::disconnected, this, [fail] { fail("投屏连接已断开"); });
-        QTimer::singleShot(900, this, [this, ws] {
-            if (!received && ws->isValid()) ws->sendTextMessage(R"({"type":"requestIDR"})");
-        });
+        refresh = [ws] {
+            if (ws->isValid()) ws->sendTextMessage(R"({"type":"requestIDR"})");
+        };
+        QTimer::singleShot(900, this, [this] { if (!received) requestKeyFrame(); });
         ws->open(QUrl(QString("ws://127.0.0.1:%1/").arg(port)));
     } else {
         auto net = new QNetworkAccessManager(this);
@@ -213,6 +218,16 @@ Stream::Stream(Transport kind, quint16 port, Frame frame,
         req.setAttribute(QNetworkRequest::Http2DirectAttribute, true);
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/grpc");
         req.setRawHeader("te", "trailers");
+        req.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+        if (completeFrames) {
+            auto idr = req;
+            idr.setUrl(req.url().resolved(QUrl("onRequestIDRFrame")));
+            idr.setTransferTimeout(2000);
+            refresh = [net, idr] {
+                auto reply = net->post(idr, QByteArray(5, char(0)));
+                QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+            };
+        }
         auto reply = net->post(req, QByteArray(5, char(0)));
         connect(reply, &QIODevice::readyRead, this, [reply, ingest] {
             while (reply->bytesAvailable() > 0) ingest(reply->read(65536));

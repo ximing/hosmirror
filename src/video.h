@@ -29,7 +29,9 @@ public:
            std::function<void(QString)> failed,
            std::function<void(QByteArrayView)> media = {}, QObject *parent = nullptr, SurfaceSink surface = {},
            bool completeFrames = false);
+    void requestKeyFrame();
 private:
+    std::function<void()> refresh;
     Packets packets;
     Decoder decoder;
     bool ended = false;

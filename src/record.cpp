@@ -106,29 +106,30 @@ bool parseSps(const QByteArray &nal, int *width, int *height) {
     return *width > 0 && *height > 0 && *width <= 4096 && *height <= 4096;
 }
 
+// Walk Annex B in place. During normal playback only the small SPS/PPS
+// need to outlive the video packet; a full slice can be hundreds of KiB.
+template<typename Visit>
+void visitNals(QByteArrayView bytes, Visit visit) {
+    qsizetype start = -1;
+    qsizetype pos = 0;
+    while ((pos = bytes.indexOf(QByteArrayView("\0\0\1", 3), pos)) >= 0) {
+        qsizetype end = pos;
+        if (end > 0 && bytes[end-1] == 0) --end;
+        if (start >= 0 && end > start)
+            visit(uchar(bytes[start]) & 31, bytes.sliced(start, end-start));
+        pos += 3;
+        start = pos;
+    }
+    if (start >= 0 && start < bytes.size())
+        visit(uchar(bytes[start]) & 31, bytes.sliced(start));
+}
+
 struct Nal { int type; QByteArray data; };
 QVector<Nal> splitNals(QByteArrayView in) {
-    QByteArray bytes(in.data(), in.size());
-    QVector<int> starts;
-    for (int i = 0; i + 3 < bytes.size();) {
-        if (uchar(bytes[i]) == 0 && uchar(bytes[i + 1]) == 0 && uchar(bytes[i + 2]) == 1) {
-            starts << i;
-            i += 3;
-        } else if (i + 3 < bytes.size() && uchar(bytes[i]) == 0 && uchar(bytes[i + 1]) == 0 &&
-                   uchar(bytes[i + 2]) == 0 && uchar(bytes[i + 3]) == 1) {
-            starts << i;
-            i += 4;
-        } else ++i;
-    }
     QVector<Nal> nals;
-    for (int n = 0; n < starts.size(); ++n) {
-        int mark = uchar(bytes[starts[n] + 2]) == 1 ? 3 : 4;
-        int begin = starts[n] + mark;
-        int end = n + 1 < starts.size() ? starts[n + 1] : bytes.size();
-        if (end <= begin) continue;
-        auto data = bytes.mid(begin, end - begin);
-        nals.push_back({uchar(data[0]) & 31, data});
-    }
+    visitNals(in, [&](int type, QByteArrayView data) {
+        nals.push_back({type, QByteArray(data.data(), data.size())});
+    });
     return nals;
 }
 
@@ -213,10 +214,10 @@ quint64 take64(const QByteArray &b, int at) {
 }
 
 void parameterSets(QByteArrayView annexB, QByteArray *sps, QByteArray *pps) {
-    for (const auto &nal : splitNals(annexB)) {
-        if (nal.type == 7 && sps) *sps = nal.data;
-        if (nal.type == 8 && pps) *pps = nal.data;
-    }
+    visitNals(annexB, [=](int type, QByteArrayView data) {
+        if (type == 7 && sps) *sps = QByteArray(data.data(), data.size());
+        if (type == 8 && pps) *pps = QByteArray(data.data(), data.size());
+    });
 }
 
 bool Recorder::start(const QString &directory, QString *error) {

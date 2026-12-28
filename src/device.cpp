@@ -1,5 +1,6 @@
 #include "device.h"
 #include "clip.h"
+#include "companion.h"
 #include "keys.h"
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -99,7 +100,7 @@ void Device::prepare() {
             run({"file", "send", upload[i], upload[i+1]});
         run({"shell", "uitest start-daemon singleness --extension-name libscreen_casting.z.so "
              "-scale 1 -frameRate 60 -bitRate 12582912 -p 5000 -screenId 0 -encodeType 0 "
-             "-iFrameInterval 1 -repeatInterval 16 >/dev/null 2>&1 </dev/null &"});
+             + videoTiming() + " >/dev/null 2>&1 </dev/null &"});
         QThread::msleep(800);
     }
     opt.ws = forward("tcp:5000");
@@ -145,6 +146,9 @@ void Device::startRecording(QString directory) {
     QString err;
     if (!recorder.start(directory, &err)) { tell(err); return; }
     if (!cachedSps.isEmpty()) recorder.prime(cachedSps, cachedPps);
+    // With inter-frame encoding the next sync frame may be a long way
+    // off on a static desktop. Ask for one only when an actual recording starts.
+    if (stream && active) stream->requestKeyFrame();
     if (recording) recording(true);
     tell("正在录像，将从下一张关键帧写入：" + recorder.path());
 }
