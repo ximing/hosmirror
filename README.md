@@ -5,6 +5,7 @@
 <p align="center">用 USB 把鸿蒙手机投到 Mac，在电脑上点击、滑动、输入和录屏。</p>
 <p align="center">
   <a href="https://github.com/ximing/hosmirror/releases/latest"><strong>下载 macOS 安装包</strong></a> ·
+  <a href="https://ximing.ren/works/hosmirror/">离线界面演示</a> ·
   <a href="#第一次连接">第一次连接</a> ·
   <a href="#常见问题">常见问题</a> ·
   <a href="#从源码构建">从源码构建</a>
@@ -14,6 +15,8 @@
   <img src="https://img.shields.io/badge/macOS-13%2B-263444" alt="macOS 13 或以上">
   <img src="https://img.shields.io/badge/HarmonyOS-7%2B-245bd9" alt="HarmonyOS 7 或以上">
 </p>
+
+还没接手机时，可以先看演示里的快捷键和工具栏。实际投屏需要 macOS 13 或更高版本、HarmonyOS 7 或更高版本的手机，以及一根支持数据传输的 USB 线。
 
 HosMirror 是独立开发的桌面应用，首发支持 **macOS 13 及以上**，同一份 DMG 包含 Apple 芯片和 Intel 两种架构。应用使用本地 USB 调试连接，无需登录。首次使用要准备华为的 **hdc** 和 **投屏组件**，两者均不随安装包分发。
 
