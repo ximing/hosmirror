@@ -104,6 +104,21 @@ int main(int argc, char **argv) {
     CHECK(mirrorSize({2848, 1320}, 2, {3008, 1626}, 78, 32) == QSize(1424, 738));
     CHECK(videoTiming().contains("-iFrameInterval 1000 "));
     {
+        const auto line = QString("shell          9780      1 0 16:05:45 ?     00:00:39 ") + videoDaemonCommand();
+        auto own = parseDaemonList(line);
+        CHECK(own.value("9780") == videoDaemonCommand());
+        CHECK(classifyDaemonSession(own, {"9780"}) == DaemonSession::Own);
+        CHECK(classifyDaemonSession({}, {}) == DaemonSession::Idle);
+        CHECK(classifyDaemonSession({}, {"9780"}) == DaemonSession::Other);
+        CHECK(classifyDaemonSession(own, {"9780", "3"}) == DaemonSession::Other);
+        QHash<QString, QString> both = own;
+        both.insert("12", agentDaemonCommand());
+        CHECK(classifyDaemonSession(both, {"12", "9780"}) == DaemonSession::Own);
+        QHash<QString, QString> foreign = own;
+        foreign.insert("4", "uitest start-daemon singleness --extension-name other.so");
+        CHECK(classifyDaemonSession(foreign, {"9780", "4"}) == DaemonSession::Other);
+    }
+    {
         QByteArray sps, pps;
         auto annex = QByteArray::fromHex("000000016764012300000168ab0000000165010200000301");
         parameterSets(annex, &sps, &pps);
@@ -152,6 +167,71 @@ int main(int argc, char **argv) {
         CHECK(!bounded.enqueue(driverCall(129)));
         CHECK(!bounded.take().isEmpty());
         CHECK(!bounded.feed(QByteArray(1024*1024+1, 'x'), reply));
+        auto space = driverCall(9, "Driver#1", " ", {120, 2200});
+        CHECK(space.contains("\"x\":120") && space.contains("\"y\":2200"));
+        CHECK(space.contains("\"addition\":true") && space.contains("\"paste\":true"));
+        CHECK(!space.contains("\"x\":0"));
+        auto chinese = driverCall(10, "Driver#1", "测试一下", {120, 2200});
+        CHECK(chinese.contains("\"addition\":true") && !chinese.contains("\"paste\""));
+        CHECK(driverCall(11).contains("Driver.create") && !driverCall(11).contains("inputText"));
+    }
+    {
+        auto notch = wheelToDevice({}, {0, 120}, {1320, 2848}, {660, 1502});
+        CHECK(qRound(notch.x()) == 0 && qRound(notch.y()) == 160);
+        auto back = wheelToDevice({}, {0, -240}, {1320, 2848}, {660, 1502});
+        CHECK(qRound(back.y()) == -320);
+        auto pan = wheelToDevice({0, 10}, {}, {1000, 2000}, {500, 1000});
+        CHECK(qRound(pan.x()) == 0 && qRound(pan.y()) == 20);
+        CHECK(wheelToDevice({3, 4}, {}, {}, {}).isNull());
+        CHECK(shiftScroll(QPointF(0, 15), true) == QPointF(15, 0));
+        CHECK(shiftScroll(QPointF(30, 10), true) == QPointF(30, 10));
+        CHECK(shiftScroll(QPointF(0, -15), false) == QPointF(0, -15));
+        ScrollTrace trace;
+        QList<ScrollStep> steps;
+        const QSize screen(1080, 2400);
+        trace.feed({500, 800}, {0, 10}, screen, &steps);
+        trace.feed({500, 800}, {0, 10}, screen, &steps);
+        CHECK(steps.isEmpty() && trace.tracking());
+        trace.feed({500, 800}, {0, 10}, screen, &steps);
+        CHECK(steps.size() == 2);
+        CHECK(steps[0].kind == ScrollStep::Down && steps[0].at == QPoint(500, 800));
+        CHECK(steps[1].kind == ScrollStep::Move && steps[1].at == QPoint(500, 830));
+        steps.clear();
+        trace.feed({500, 800}, {0, -8}, screen, &steps);
+        CHECK(steps.size() == 1 && steps[0].kind == ScrollStep::Move && steps[0].at == QPoint(500, 822));
+        steps.clear();
+        trace.finish(&steps);
+        CHECK(steps.size() == 1 && steps[0].kind == ScrollStep::Up && steps[0].at == QPoint(500, 822));
+        CHECK(!trace.tracking());
+        steps.clear();
+        trace.feed({500, 2380}, {0, 100}, screen, &steps);
+        CHECK(steps.size() == 5);
+        CHECK(steps[0].kind == ScrollStep::Down && steps[0].at == QPoint(500, 2380));
+        CHECK(steps[1].kind == ScrollStep::Move && steps[1].at == QPoint(500, 2399));
+        CHECK(steps[2].kind == ScrollStep::Up && steps[2].at == QPoint(500, 2399));
+        CHECK(steps[3].kind == ScrollStep::Down && steps[3].at == QPoint(500, 480));
+        CHECK(steps[4].kind == ScrollStep::Move && steps[4].at == QPoint(500, 561));
+        steps.clear();
+        trace.finish(&steps);
+        CHECK(steps.size() == 1 && steps[0].kind == ScrollStep::Up);
+        steps.clear();
+        trace.feed({500, 30}, {0, -100}, screen, &steps);
+        CHECK(steps.size() == 5);
+        CHECK(steps[0].at == QPoint(500, 30) && steps[1].at == QPoint(500, 0));
+        CHECK(steps[3].kind == ScrollStep::Down && steps[3].at == QPoint(500, 1920));
+        CHECK(steps[4].kind == ScrollStep::Move && steps[4].at == QPoint(500, 1850));
+        LineControl scrollq;
+        QJsonObject reply;
+        CHECK(scrollq.enqueue(gesture(1, "touchDown", {5, 5})));
+        CHECK(scrollq.enqueue(gesture(2, "touchMove", {5, 80}), true));
+        CHECK(scrollq.enqueue(gesture(3, "touchMove", {5, 40}), true));
+        CHECK(scrollq.enqueue(gesture(4, "touchUp", {5, 40})));
+        CHECK(scrollq.take().contains("touchDown"));
+        CHECK(scrollq.feed("{}\n", reply));
+        auto moved = scrollq.take();
+        CHECK(moved.contains("\"y\":40") && !moved.contains("\"y\":80"));
+        CHECK(scrollq.feed("{}\n", reply));
+        CHECK(scrollq.take().contains("touchUp"));
     }
     // The first still frame must display without waiting for another packet.
     {
@@ -241,6 +321,8 @@ int main(int argc, char **argv) {
     device.stop();
     CHECK(touched && frames >= 5);
     CHECK(response.contains("Driver.inputText") && response.contains("测试"));
+    CHECK(response.contains("\"x\":16") && response.contains("\"y\":33") && response.contains("\"addition\":true"));
+    CHECK(!response.contains("\"x\":0") && !response.contains("\"paste\""));
     CHECK(response.startsWith("_uitestkit_rpc_message_head_"));
     CHECK(response.contains("\"x\":15") && response.contains("\"y\":33"));
     CHECK(response.indexOf("touchDown") >= 0);

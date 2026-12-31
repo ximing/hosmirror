@@ -16,6 +16,10 @@
 
 namespace hos {
 Device::Device() {
+    scrollIdle = new QTimer(this);
+    scrollIdle->setSingleShot(true);
+    scrollIdle->setInterval(120);
+    connect(scrollIdle, &QTimer::timeout, this, &Device::releaseScroll);
     paste = new PasteboardClient(this);
     paste->onFetch = [this](quint64 token, bool ok, QString text) {
         if (clipFetched) clipFetched(token, ok, ok ? std::move(text) : QString());
@@ -197,8 +201,9 @@ void Device::inputClipboard(QString text) {
     auto ready = active && socket && socket->state() == QAbstractSocket::ConnectedState && !driver.isEmpty();
     auto decision = decideClipSend(ready, text.size());
     if (decision != ClipSend::Ok) { tell(clipSendNote(decision)); return; }
+    if (!textAtSet) { tell("先在画面上点一下输入框"); return; }
     auto id = ++nextId;
-    sendControl(driverCall(id, driver, text));
+    sendControl(driverCall(id, driver, text, textAt));
     watch(id, "文本输入");
     tell(clipSendNote(ClipSend::Ok));
 }
@@ -279,15 +284,56 @@ void Device::recover(QString reason) {
 
 void Device::touch(QString action, QPoint point) {
     if (!active || !socket || socket->state() != QAbstractSocket::ConnectedState) return;
-    if (action == "touchDown") holding = true;
+    if (scrolling.tracking()) releaseScroll();
+    if (action == "touchDown") {
+        holding = true;
+        pressAt = point;
+        pressMoved = false;
+    }
     if (!holding) return;
+    // A drag is not a text box. Keep the previous tap so a later key still
+    // lands in the field instead of on the chat list.
+    if (action == "touchMove" && (point - pressAt).manhattanLength() > 24) pressMoved = true;
     if (action == "touchMove" && socket->bytesToWrite() > 4096) return;
-    if (action == "touchUp") holding = false;
+    if (action == "touchUp") {
+        holding = false;
+        if (!pressMoved) {
+            textAt = point;
+            textAtSet = true;
+        }
+    }
     last = point;
     sendControl(gesture(++nextId, action, point), action == "touchMove");
 }
 
+void Device::scroll(QPoint at, QPoint delta, QSize screen) {
+    if (!active || !socket || socket->state() != QAbstractSocket::ConnectedState || holding || delta.isNull())
+        return;
+    QList<ScrollStep> steps;
+    scrolling.feed(at, delta, screen, &steps);
+    for (const auto &step : steps) sendScroll(step);
+    if (scrolling.tracking()) scrollIdle->start();
+}
+
+void Device::releaseScroll() {
+    scrollIdle->stop();
+    QList<ScrollStep> steps;
+    scrolling.finish(&steps);
+    if (!active || !socket || socket->state() != QAbstractSocket::ConnectedState) return;
+    for (const auto &step : steps) sendScroll(step);
+}
+
+void Device::sendScroll(const ScrollStep &step) {
+    if (step.kind == ScrollStep::Move && socket->bytesToWrite() > 4096) return;
+    const char *action = step.kind == ScrollStep::Down ? "touchDown"
+        : step.kind == ScrollStep::Move ? "touchMove" : "touchUp";
+    // Not touch(): that flag means a mouse button is held, and move coalescing
+    // must not swallow a later touchUp. Consecutive moves still collapse.
+    sendControl(gesture(++nextId, QString::fromLatin1(action), step.at), step.kind == ScrollStep::Move);
+}
+
 void Device::cleanup() {
+    if (scrolling.tracking()) releaseScroll();
     if (holding) touch("touchUp", last);
     holding = active = false;
     delete stream;
@@ -298,8 +344,8 @@ void Device::cleanup() {
 }
 
 void Device::input(QString text) {
-    if (active && socket && !driver.isEmpty() && !text.isEmpty() && text.size() <= 4096)
-        sendControl(driverCall(++nextId, driver, text));
+    if (active && socket && !driver.isEmpty() && textAtSet && !text.isEmpty() && text.size() <= 4096)
+        sendControl(driverCall(++nextId, driver, text, textAt));
 }
 
 void Device::sendControl(const QByteArray &packet, bool move) {

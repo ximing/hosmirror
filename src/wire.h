@@ -32,7 +32,9 @@ public:
 };
 
 QByteArray rpc(quint32 id, QString method, QJsonObject params);
-QByteArray driverCall(quint32 id, QString driver = {}, QString text = {});
+// at is the text box to focus. Driver.inputText clicks it before typing, so it
+// must not be the screen corner.
+QByteArray driverCall(quint32 id, QString driver = {}, QString text = {}, QPoint at = {});
 QByteArray driverApi(quint32 id, QString driver, QString api, QJsonArray args);
 QByteArray gesture(quint32 id, const QString &action, QPoint pos);
 }

@@ -1,5 +1,6 @@
 #include "companion.h"
 #include "device.h"
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -14,9 +15,8 @@ namespace {
 constexpr auto wheelHash = "810b2d33bb86a6fe91c5f24fe9bc33cc3937e3af84ce1d760e3257bb648f9c06";
 constexpr auto videoHash = "98bbc964fef1c4d17b446ec717102b855d09224b23fc1872bf70e1f928d010dd";
 constexpr auto agentHash = "5dfbaca7e274a85bece8f225148ceb759b94d7319b956b9a7ea40d37944e4a9b";
-constexpr auto agentCommand = "uitest start-daemon singleness";
-const auto videoCommand = QStringLiteral("uitest start-daemon singleness --extension-name libscreen_casting.z.so "
-    "-m 0 -screenId 0 -scale 1 -frameRate 60 -bitRate 33554432 -p 5000 ") + videoTiming();
+const auto agentCommand = agentDaemonCommand();
+const auto videoCommand = videoDaemonCommand();
 
 bool matches(const QString &path, const char *expected) {
     QFile file(path);
@@ -72,15 +72,38 @@ void importComponents(const QString &wheel) {
     }
 }
 
-QHash<QString,QString> Device::services() {
-    const auto ps = run({"shell", "ps -ef | grep '[u]itest start-daemon' | grep -v 'sh -c' || true"});
+QHash<QString, QString> parseDaemonList(const QString &ps) {
     const QRegularExpression pattern(R"(^shell\s+([1-9]\d*)\s+.*\s(?:/system/bin/)?(uitest start-daemon .+)$)");
-    QHash<QString,QString> result;
+    QHash<QString, QString> result;
     for (const auto &line : ps.split('\n')) {
         auto match = pattern.match(line.trimmed());
         if (match.hasMatch()) result.insert(match.captured(1), match.captured(2));
     }
     return result;
+}
+
+DaemonSession classifyDaemonSession(const QHash<QString, QString> &daemons, const QStringList &uitestPids) {
+    const QStringList own{agentDaemonCommand(), videoDaemonCommand()};
+    for (const auto &command : daemons)
+        if (!own.contains(command)) return DaemonSession::Other;
+    for (const auto &pid : uitestPids)
+        if (!daemons.contains(pid)) return DaemonSession::Other;
+    return daemons.isEmpty() ? DaemonSession::Idle : DaemonSession::Own;
+}
+
+namespace {
+bool anotherHosMirror() {
+    QProcess pgrep;
+    pgrep.start("/usr/bin/pgrep", {"-x", "HosMirror"});
+    if (!pgrep.waitForFinished(1000)) return true;
+    auto ids = QString::fromUtf8(pgrep.readAll()).split('\n', Qt::SkipEmptyParts);
+    ids.removeAll(QString::number(QCoreApplication::applicationPid()));
+    return !ids.isEmpty();
+}
+}
+
+QHash<QString,QString> Device::services() {
+    return parseDaemonList(run({"shell", "ps -ef | grep '[u]itest start-daemon' | grep -v 'sh -c' || true"}));
 }
 
 void Device::stopServices() {
@@ -112,6 +135,19 @@ void Device::startService(const QString &command, const QString &endpoint) {
 void Device::prepareManaged() {
     if (!componentsReady()) throw QString("请先准备投屏组件。");
     stopServices();
+    const auto daemons = services();
+    const auto pidText = run({"shell", "pidof uitest || true"});
+    const auto pids = pidText.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    if (classifyDaemonSession(daemons, pids) == DaemonSession::Other)
+        throw QString("手机上有其他 UiTest 会话。请关闭其他投屏或测试工具后重试。");
+    if (!daemons.isEmpty()) {
+        if (anotherHosMirror())
+            throw QString("已有另一个 HosMirror 在使用这台手机。请先关闭那个窗口。");
+        tell("上次投屏没有退出，正在结束手机上的残留会话");
+        ownerSerial = targetArgs.last();
+        owned = daemons;
+        stopServices();
+    }
     if (!run({"shell", "pidof uitest || true"}).isEmpty())
         throw QString("手机上有其他 UiTest 会话。请关闭其他投屏或测试工具后重试。");
     if (!owned.isEmpty()) throw QString("请先重新连接上次的手机，结束投屏会话。");

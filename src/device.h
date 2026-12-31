@@ -1,10 +1,12 @@
 #pragma once
 #include "record.h"
+#include "scroll.h"
 #include "wire.h"
 #include "video.h"
 #include <QHash>
 #include <QTcpSocket>
 #include <functional>
+class QTimer;
 
 namespace hos { class PasteboardClient; }
 
@@ -29,6 +31,7 @@ public:
     Device();
     void start();
     void touch(QString action, QPoint point);
+    void scroll(QPoint at, QPoint delta, QSize screen);
     void stop();
     void input(QString text);
     void inputClipboard(QString text);
@@ -51,6 +54,15 @@ private:
     bool active = false;
     bool holding = false;
     QPoint last;
+    // Last tap, not a drag. Text input clicks here instead of the screen corner.
+    QPoint textAt;
+    bool textAtSet = false;
+    QPoint pressAt;
+    bool pressMoved = false;
+    ScrollTrace scrolling;
+    QTimer *scrollIdle = nullptr;
+    void releaseScroll();
+    void sendScroll(const ScrollStep &step);
     Options original;
     quint64 generation = 0;
     quint32 handshake = 0;

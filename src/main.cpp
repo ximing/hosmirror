@@ -44,6 +44,7 @@ class Display : public QQuickPaintedItem {
     QRectF rect;
     bool held = false;
     QPoint point;
+    QPointF wheelLeft;
 public:
     std::function<bool(int, int, bool)> onKey;
     Display() {
@@ -95,6 +96,7 @@ public:
     }
 signals:
     void touch(QString action, QPoint pos);
+    void scrolled(QPoint at, QPoint delta, QSize screen);
     void retry();
     void input(QString text);
 private:
@@ -123,8 +125,10 @@ private:
     }
     void keyPressEvent(QKeyEvent *e) override {
         if (onKey && onKey(e->key(), int(e->modifiers()), e->isAutoRepeat())) { e->accept(); return; }
-        if (!e->text().isEmpty() && e->text().front().isPrint()) emit input(e->text());
-        else e->ignore();
+        if (!e->text().isEmpty() && e->text().front().isPrint()) {
+            e->accept();
+            emit input(e->text());
+        } else e->ignore();
     }
     void inputMethodEvent(QInputMethodEvent *e) override {
         if (!e->commitString().isEmpty()) emit input(e->commitString());
@@ -141,6 +145,23 @@ private:
     }
     void mouseReleaseEvent(QMouseEvent *) override { release(); }
     void mouseUngrabEvent() override { release(); }
+    void wheelEvent(QWheelEvent *e) override {
+        if (sourceSize.isEmpty() || rect.isEmpty() || !rect.contains(e->position())) return;
+        e->accept();
+        if (held) return;
+        // A plain wheel has no phase and reports an angle. Trackpads report pixels.
+        // The sign is already the content direction, including macOS natural scrolling.
+        const bool classic = e->phase() == Qt::NoScrollPhase;
+        QPoint angle = classic ? e->angleDelta() : QPoint();
+        QPoint pixel = angle.isNull() ? e->pixelDelta() : QPoint();
+        auto add = hos::shiftScroll(hos::wheelToDevice(pixel, angle, sourceSize, rect.size().toSize()),
+                                     e->modifiers().testFlag(Qt::ShiftModifier));
+        wheelLeft += add;
+        QPoint whole(int(wheelLeft.x()), int(wheelLeft.y()));
+        if (whole.isNull()) return;
+        wheelLeft -= whole;
+        emit scrolled(map(e->position()), whole, sourceSize);
+    }
 };
 
 bool readLocalPlain(QString *text) {
@@ -709,6 +730,7 @@ int main(int argc, char **argv) {
     device->moveToThread(&thread);
     QObject::connect(screen, &Display::input, device, &hos::Device::input);
     QObject::connect(screen, &Display::touch, device, &hos::Device::touch);
+    QObject::connect(screen, &Display::scrolled, device, &hos::Device::scroll);
     QObject::connect(screen, &Display::retry, device, [device] {
         device->stop();
         device->opt.server.clear();

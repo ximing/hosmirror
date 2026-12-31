@@ -119,9 +119,25 @@ QByteArray driverApi(quint32 id, QString driver, QString api, QJsonArray args) {
         {"api", api}, {"this", driver}, {"args", args}, {"message_type", "hypium"}});
 }
 
-QByteArray driverCall(quint32 id, QString driver, QString text) {
+namespace {
+bool onlySpace(const QString &text) {
+    if (text.isEmpty()) return false;
+    for (const auto &ch : text) if (!ch.isSpace()) return false;
+    return true;
+}
+}
+
+QByteArray driverCall(quint32 id, QString driver, QString text, QPoint at) {
     QJsonArray args;
-    if (!driver.isEmpty()) args = QJsonArray{QJsonObject{{"x", 0}, {"y", 0}}, text};
+    if (!driver.isEmpty()) {
+        // addition moves the caret to the end after the click. Without it the
+        // next paste lands at the click, which is the start of a Douyin field.
+        // A space typed as a key is page-down on a WeChat conversation list,
+        // so a space is pasted instead.
+        QJsonObject mode{{"addition", true}};
+        if (onlySpace(text)) mode.insert("paste", true);
+        args = QJsonArray{QJsonObject{{"x", at.x()}, {"y", at.y()}}, text, mode};
+    }
     return rpc(id, "callHypiumApi", {
         {"api", driver.isEmpty() ? "Driver.create" : "Driver.inputText"},
         {"this", driver.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(driver)},
